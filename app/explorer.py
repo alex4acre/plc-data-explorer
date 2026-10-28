@@ -9,17 +9,13 @@ Only addresses below plc/app/ are reachable through this class.
 
 import json
 import math
-import re
 import threading
 import time
 
 from app.bus import BusError
+from app.index import SymbolIndex, natural_key
 
 PLC_ROOT = "plc/app"
-SEARCH_TTL_S = 30           # how long a walked symbol tree is reused for searches
-SEARCH_MAX_DEPTH = 12
-SEARCH_MAX_NODES = 5000     # per application
-SEARCH_MAX_SECONDS = 20
 SEARCH_MAX_RESULTS = 200
 OPS_TTL_S = 60              # how long a node's allowed operations are reused (they rarely change)
 MAX_VALUES = 500            # paths per batched read
@@ -106,20 +102,6 @@ def _number(value):
         return float(text)
 
 
-def natural_key(name: str):
-    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
-
-
-def _part_matches(part: str, name: str) -> bool:
-    low = name.lower()
-    return part in low or (name.isdigit() and part in f"[{name}]")        # an array element 3 also matches "[3]"
-
-
-def _path_matches(parts: list, segs: list) -> bool:
-    """True if the last len(parts) names of segs match the parts in order."""
-    return len(segs) >= len(parts) and all(_part_matches(p, n) for p, n in zip(parts, segs[-len(parts):]))
-
-
 def check_path(path: str) -> str:
     path = (path or "").strip("/")
     if path != PLC_ROOT and not path.startswith(PLC_ROOT + "/") or ".." in path.split("/"):
@@ -129,10 +111,10 @@ def check_path(path: str) -> str:
 
 class Explorer:
 
-    def __init__(self, bus):
+    def __init__(self, bus, index_bus=None, log=print):
         self.bus = bus
+        self.index = SymbolIndex(index_bus or bus, log)
         self._lock = threading.Lock()
-        self._index = {}        # sym path -> (time, [path], truncated)
         self._ops = {}          # node path -> (time, (writable, read type))
         self._enums = {}        # enum schema node -> allowed names
 
@@ -263,63 +245,35 @@ class Explorer:
                 self.bus.write(path, convert("object" if type_name == "flatbuffers" else type_name, value))
             return {"path": path, **self._entry(path)}
 
-    # --- search --------------------------------------------------------------------------------------
+    # --- search and suggestions (from the index) -----------------------------------------------------
 
-    def _walk(self, sym: str, token: str):
-        """All nodes below sym as [path], breadth first, limited in depth, count and time."""
-        nodes, truncated = [], False
-        queue = [(sym, 0)]
-        end = time.monotonic() + SEARCH_MAX_SECONDS
-        while queue:
-            path, depth = queue.pop(0)
-            try:
-                names = sorted(self.bus.browse(path), key=natural_key)
-            except BusError:
-                continue
-            for name in names:
-                if len(nodes) >= SEARCH_MAX_NODES or time.monotonic() > end:
-                    return nodes, True
-                child = f"{path}/{name}"
-                if depth + 1 < SEARCH_MAX_DEPTH:
-                    queue.append((child, depth + 1))
-                nodes.append(child)
-        return nodes, truncated
+    def start_index(self):
+        """Build the index in the background (start-up, page load, Refresh button)."""
+        return self.index.refresh()
 
     def search(self, query: str, token: str = "") -> dict:
-        """Path filter: {results: [{path, app, name, leaf}], total, capped, truncated}.
+        """Path filter: {results: [{path, app, name, leaf}], total, capped, truncated, indexing}.
 
         The query is split at "/"; each part is a case-insensitive substring of a node name and the parts
         must match consecutive levels (part 2 a direct child of part 1, ...). A result is the node matched
         by the LAST part. Array elements (children 0, 1, ...) also match as [0], [1]. The application name
         may be given as an exact first part (Application/G1) but is not part of the path otherwise.
-        truncated: the tree walk hit a limit; capped: more than SEARCH_MAX_RESULTS matches."""
+        truncated: the index hit a limit; capped: more than SEARCH_MAX_RESULTS matches; indexing: no index yet."""
         parts = [p.strip().lower() for p in query.split("/") if p.strip()]
+        empty = {"results": [], "total": 0, "capped": False, "truncated": False, "indexing": False}
         if not parts:
-            return {"results": [], "total": 0, "capped": False, "truncated": False}
-        results, truncated = [], False
-        with self.bus.session(token):
-            for app in self.apps_names():
-                sym = f"{PLC_ROOT}/{app}/sym"
-                now = time.monotonic()
-                with self._lock:
-                    hit = self._index.get(sym)
-                if not hit or now - hit[0] > SEARCH_TTL_S:
-                    nodes, cut = self._walk(sym, token)
-                    hit = (now, nodes, cut)
-                    with self._lock:
-                        self._index[sym] = hit
-                truncated = truncated or hit[2]
-                parents = {p.rsplit("/", 1)[0] for p in hit[1]}
-                with_app = len(parts) > 1 and parts[0] == app.lower()
-                for path in hit[1]:
-                    segs = path[len(sym) + 1:].split("/")
-                    if _path_matches(parts, segs) or (with_app and len(segs) == len(parts) - 1
-                                                       and _path_matches(parts[1:], segs)):
-                        results.append({"path": path, "app": app, "name": segs[-1], "leaf": path not in parents})
-        total = len(results)
-        results.sort(key=lambda r: natural_key(r["path"]))
-        return {"results": results[:SEARCH_MAX_RESULTS], "total": total, "capped": total > SEARCH_MAX_RESULTS,
-                "truncated": truncated}
+            return empty
+        found = self.index.match(parts)
+        if found is None:
+            self.index.refresh()
+            return {**empty, "indexing": True}
+        found.sort(key=lambda n: natural_key(n.path))
+        results = [{"path": n.path, "app": n.app, "name": n.name, "leaf": n.leaf} for n in found[:SEARCH_MAX_RESULTS]]
+        return {"results": results, "total": len(found), "capped": len(found) > SEARCH_MAX_RESULTS,
+                "truncated": self.index.snapshot().truncated, "indexing": False}
+
+    def suggest(self, text: str) -> list:
+        return self.index.suggest(text)
 
     def apps_names(self) -> list:
         return sorted(self.bus.browse(PLC_ROOT), key=natural_key)

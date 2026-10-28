@@ -30,27 +30,37 @@ def validate(cfg: dict) -> dict:
             raise ConfigError(f"unknown setting {key!r}")
         out[key] = value
     watch = out["watch"]
-    if not isinstance(watch, list) or not all(isinstance(p, str) for p in watch):
-        raise ConfigError('"watch" must be a list of Data Layer addresses')
+    if not isinstance(watch, list):
+        raise ConfigError('"watch" must be a list')
     if len(watch) > MAX_WATCH:
-        raise ConfigError(f'"watch" holds at most {MAX_WATCH} variables')
-    for p in watch:
-        if not p.startswith(PLC_ROOT + "/") or ".." in p.split("/"):
-            raise ConfigError(f"{p!r} is not below {PLC_ROOT}/")
-    out["watch"] = list(dict.fromkeys(watch))          # no duplicates, order kept
+        raise ConfigError(f'"watch" holds at most {MAX_WATCH} entries')
+    entries = {}
+    for item in watch:
+        if isinstance(item, str):                       # older files: a plain address is a variable
+            item = {"path": item}
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or set(item) - {"path", "type"}:
+            raise ConfigError('"watch" entries are Data Layer addresses or {"path": ..., "type": "leaf"|"folder"}')
+        kind = item.get("type", "leaf")
+        if kind not in ("leaf", "folder"):
+            raise ConfigError(f'the type of a watch entry is "leaf" or "folder", not {kind!r}')
+        path = item["path"]
+        if not path.startswith(PLC_ROOT + "/") or ".." in path.split("/"):
+            raise ConfigError(f"{path!r} is not below {PLC_ROOT}/")
+        entries.setdefault(path, {"path": path, "type": kind})      # no duplicates, order kept
+    out["watch"] = list(entries.values())
     return out
 
 
 class Core:
 
-    def __init__(self, config_path: str, bus, log=print):
+    def __init__(self, config_path: str, bus, log=print, index_bus=None):
         self.config_path = config_path
         self.bus = bus
         self.log = log
         self.lock = threading.RLock()
         self.config = self._load()
         self.file_id = self._file_id()
-        self.explorer = Explorer(bus)
+        self.explorer = Explorer(bus, index_bus, log)
 
     # --- configuration file ------------------------------------------------------------------------
 
@@ -101,7 +111,7 @@ class Core:
         return {"connected": self.bus.is_connected()}
 
     def start(self):
-        pass
+        self.explorer.start_index()
 
     def stop(self):
         pass

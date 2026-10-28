@@ -37,6 +37,9 @@ ROUTES = [
     ("PUT", r"/node", "write_node"),
     ("GET", r"/search", "get_search"),
     ("GET", r"/enum", "get_enum"),
+    ("GET", r"/suggest", "get_suggest"),
+    ("GET", r"/index/status", "get_index_status"),
+    ("POST", r"/index/refresh", "post_index_refresh"),
     ("POST", r"/admin/cfg/load", "cfg_load"),
     ("POST", r"/admin/cfg/save", "cfg_save"),
 ]
@@ -196,6 +199,16 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
 
     def get_enum(self):
         self.send_json(200, {"values": core.explorer.enum_values(self.q("schema"), self.token())})
+
+    def get_suggest(self):
+        self.send_json(200, {"suggestions": core.explorer.suggest(self.q("q"))})
+
+    def get_index_status(self):
+        self.send_json(200, core.explorer.index.status())
+
+    def post_index_refresh(self):
+        core.explorer.start_index()                  # no-op while a walk is running
+        self.send_json(200, core.explorer.index.status())
 
     def get_search(self):
         self.send_json(200, core.explorer.search(self.q("q"), self.token()))

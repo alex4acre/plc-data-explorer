@@ -49,11 +49,14 @@ def config_path() -> str:
 
 
 def start_datalayer():
-    """(system, bus) - the app only reads and writes PLC variables as a client, it publishes no nodes."""
+    """(system, bus, index_bus) - the app only reads and writes PLC variables as a client, it publishes no nodes.
+    index_bus is a second client of the app's own that never gets a user token: the symbol index is built with
+    it in the background (in the snap over the local ipc connection, which needs no login)."""
     if not IN_SNAP and os.environ.get("PLC_DATA_EXPLORER_FAKE"):
         from app.fake import FakeBus
         log("Using a simulated ctrlX (development mode)")
-        return None, FakeBus()
+        bus = FakeBus()
+        return None, bus, bus
     # outside the snap, e.g. "tcp://boschrexroth:boschrexroth@192.168.1.1?sslport=443" (needs Ubuntu 24.04)
     connection = "ipc://" if IN_SNAP else os.environ.get("DATALAYER_CONNECTION")
     if not connection:
@@ -62,7 +65,7 @@ def start_datalayer():
     from app.bus import DatalayerBus
     system = ctrlxdatalayer.system.System("")
     system.start(False)
-    return system, DatalayerBus(system, connection)
+    return system, DatalayerBus(system, connection), DatalayerBus(system, connection)
 
 
 def start_webserver():
@@ -91,10 +94,10 @@ def main():
     path = config_path()
     if __close_app:
         return
-    system, bus = start_datalayer()
+    system, bus, index_bus = start_datalayer()
     if __close_app:
         return
-    core = Core(path, bus, log=log)
+    core = Core(path, bus, log=log, index_bus=index_bus)
     core.start()
     log(f"Configuration: {path}")
     app.web.core = core
@@ -111,8 +114,9 @@ def main():
     server.shutdown()
     server.server_close()
     core.stop()
-    if hasattr(bus, "close"):
-        bus.close()
+    for b in {id(bus): bus, id(index_bus): index_bus}.values():
+        if hasattr(b, "close"):
+            b.close()
     if system is not None:
         system.stop(False)
     log("Stopped")

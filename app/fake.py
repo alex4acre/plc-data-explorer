@@ -133,6 +133,7 @@ class FakeBus:
         self.nodes = nodes if nodes is not None else default_nodes()
         self.tokens = []            # the token of each session, for tests
         self.calls = []             # (operation, address), for tests
+        self.browse_delay = 0.0     # seconds per browse, to make a walk take time
 
     def is_connected(self) -> bool:
         return True
@@ -152,6 +153,8 @@ class FakeBus:
 
     def browse(self, address: str) -> list:
         address = address.strip("/")
+        if self.browse_delay:
+            time.sleep(self.browse_delay)
         with self.lock:
             self.calls.append(("browse", address))
             children = self._children(address)

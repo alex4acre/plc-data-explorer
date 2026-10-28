@@ -15,7 +15,7 @@ import urllib.request
 import app.web
 from unittest import mock
 
-from app import explorer
+from app import explorer, index
 from app.bus import BusError
 from app.core import ConfigError, Core
 from app.explorer import Explorer, WriteError, convert
@@ -66,6 +66,7 @@ class ExplorerTest(unittest.TestCase):
     def setUp(self):
         self.bus = FakeBus()
         self.ex = Explorer(self.bus)
+        self.ex.index.refresh(wait=True)
 
     def names(self, path):
         return [c["name"] for c in self.ex.children(path)]
@@ -79,6 +80,7 @@ class ExplorerTest(unittest.TestCase):
         self.assertEqual(self.bus.tokens[-1], "tok")
 
     def test_browse_is_lazy_and_nested(self):
+        self.bus.calls.clear()
         self.assertEqual(self.names(S.rstrip("/")), ["Diagnostics", "G1", "GVL", "PLC_PRG", "PRG_G1_Pick"])
         self.assertNotIn(("browse", S + "GVL/stConfig"), self.bus.calls)
         gvl = {c["name"]: c for c in self.ex.children(S + "GVL")}
@@ -229,7 +231,7 @@ class ExplorerTest(unittest.TestCase):
 
     def test_path_filter_result_info(self):
         r = self.ex.search("g1/GantrySettings")
-        self.assertEqual((r["total"], r["capped"]), (1, False))
+        self.assertEqual((r["total"], r["capped"], r["indexing"]), (1, False, False))
         self.assertFalse(r["results"][0]["leaf"])
         self.assertTrue(self.ex.search("g1/nstate")["results"][0]["leaf"])
         with mock.patch.object(explorer, "SEARCH_MAX_RESULTS", 5):
@@ -252,17 +254,104 @@ class ExplorerTest(unittest.TestCase):
         self.assertEqual(self.ex.search("  ")["results"], [])
         self.assertEqual(self.ex.search("axes")["results"][0]["path"], S + "GVL/aAxes")
 
-    def test_search_is_cached_and_limited(self):
-        self.ex.search("a")
+    def test_search_uses_the_index_only(self):
         self.bus.calls.clear()
-        self.ex.search("b")
-        self.assertEqual(self.bus.calls, [("browse", "plc/app")])      # only the application list, the rest is cached
-        with mock.patch.object(explorer, "SEARCH_TTL_S", 0):
-            self.ex.search("b")
-        self.assertGreater(len(self.bus.calls), 50)
-        with mock.patch.object(explorer, "SEARCH_MAX_NODES", 10):
+        self.ex.search("gantry")
+        self.ex.suggest("g1/")
+        self.assertEqual(self.bus.calls, [])                    # no Data Layer call at all
+
+    def test_index_content(self):
+        snap = self.ex.index.snapshot()
+        n = snap.nodes[S + "G1/GantrySettings/aLimits/2"]
+        self.assertEqual((n.name, n.lname, n.leaf, n.parent, n.app), ("2", "2", True, S + "G1/GantrySettings/aLimits", "Application"))
+        g = snap.nodes[S + "G1/GantrySettings"]
+        self.assertFalse(g.leaf)
+        self.assertEqual(g.children, ["aLimits", "bEnabled", "eZone", "nMode", "rSpeed", "stPid"])
+        self.assertEqual(snap.roots["Application"][:2], ["Diagnostics", "G1"])
+        self.assertEqual(snap.roots["Legacy"], [])               # an application without sym
+        self.assertNotIn("plc/admin/state", snap.nodes)
+        self.assertEqual(self.ex.index.status()["state"], "ready")
+        self.assertGreater(self.ex.index.status()["variables"], 80)
+
+    def test_index_limits(self):
+        with mock.patch.object(index, "INDEX_MAX_NODES", 10):
             ex = Explorer(FakeBus())
-            self.assertTrue(ex.search("a")["truncated"])
+            ex.index.refresh(wait=True)
+        self.assertTrue(ex.search("a")["truncated"])
+
+    def test_refresh_requests_coalesce(self):
+        bus = FakeBus()
+        bus.browse_delay = 0.002
+        ex = Explorer(bus)
+        self.assertEqual(ex.search("g1")["indexing"], True)      # no index yet: the search starts one and says so
+        self.assertTrue(ex.index.status()["state"] == "building")
+        self.assertEqual([ex.start_index(), ex.start_index(), ex.start_index()], [False] * 3)
+        ex.index.wait()
+        self.assertEqual(ex.index.builds, 1)
+        self.assertEqual(ex.index.status()["state"], "ready")
+        self.assertFalse(ex.search("g1")["indexing"])
+        self.assertTrue(ex.start_index())                        # a later refresh starts a new walk
+        ex.index.wait()
+        self.assertEqual(ex.index.builds, 2)
+
+    def test_failed_refresh_keeps_the_old_index(self):
+        before = self.ex.index.snapshot()
+        with mock.patch.object(self.bus, "browse", side_effect=BusError("x", "DL_FAILED")):
+            self.ex.index.refresh(wait=True)
+        self.assertIs(self.ex.index.snapshot(), before)
+        self.assertEqual(self.ex.index.status()["state"], "ready")
+
+    def sug(self, text):
+        return [s["name"] for s in self.ex.suggest(text)]
+
+    def test_suggestions_first_part(self):
+        names = self.sug("gan")
+        self.assertEqual(names, ["GantrySettings"])               # deduplicated, any depth
+        self.assertEqual(self.sug("G1")[:2], ["G1", "PRG_G1_Pick"])   # prefix matches first, then the others
+        self.assertEqual(self.sug(""), [])
+        self.assertEqual(len(self.sug("n")), 20)                  # capped
+        one = [s for s in self.ex.suggest("g1") if s["name"] == "G1"][0]
+        self.assertTrue(one["folder"])
+        self.assertFalse([s for s in self.ex.suggest("nstate") if s["name"] == "nState"][0]["folder"])
+
+    def test_suggestions_after_a_slash_are_children_of_the_matches(self):
+        names = self.sug("G1/")
+        self.assertIn("GantrySettings", names)
+        self.assertIn("rPos", names)                              # a child of PRG_G1_Pick, which also matches "G1"
+        self.assertNotIn("rSpeed", names)                         # a grandchild
+        self.assertEqual(self.sug("G1/gan"), ["GantrySettings"])
+        self.assertEqual(self.sug("g1/GAN"), ["GantrySettings"])
+        self.assertEqual(self.sug("g1/zzz"), [])
+        self.assertEqual(self.sug("zzz/"), [])
+
+    def test_suggestions_prefix_first_dedupe_and_arrays(self):
+        names = self.sug("g1/gantrysettings/")
+        self.assertEqual(names[0], "aLimits")
+        r = self.sug("g1/gantrysettings/r")
+        self.assertEqual(r[0], "rSpeed")                          # prefix match before "stPid..."-style substring ones
+        self.assertEqual(self.sug("aLimits/"), ["0", "1", "2", "3"])
+        el = self.ex.suggest("aLimits/[1")
+        self.assertEqual([(s["name"], s["insert"]) for s in el], [("1", "[1]")])
+        self.assertEqual(self.sug("Application/G1/gantry"), ["GantrySettings"])
+        self.assertIn("G1", self.sug("Application/"))              # the application as the first part
+        self.assertEqual(len(set(self.sug("g1/"))), len(self.sug("g1/")))
+
+    def test_search_at_the_size_of_a_real_project(self):
+        nodes = default_nodes()
+        nodes.update(filler_nodes(1600))
+        bus = FakeBus(nodes)
+        ex = Explorer(bus)
+        t = time.monotonic()
+        ex.index.refresh(wait=True)
+        built = time.monotonic() - t
+        t = time.monotonic()
+        r = ex.search("rval07")
+        took = time.monotonic() - t
+        print(f"index of {len(nodes)} variables: {built:.2f} s, search {took * 1000:.1f} ms, {len(r['results'])} results", file=sys.stderr)
+        self.assertEqual(len(r["results"]), 20)
+        self.assertFalse(r["truncated"])
+        self.assertLess(took, 0.5)
+        self.assertEqual(len(ex.children("plc/app/Application/sym/G1/Grp00")), 80)
 
 
 class CoreTest(unittest.TestCase):
@@ -282,13 +371,33 @@ class CoreTest(unittest.TestCase):
     def test_watch_list_is_saved_atomically_and_survives_a_restart(self):
         self.core.update_config({"watch": [S + "GVL/rSetpoint", S + "PLC_PRG/bRun", S + "GVL/rSetpoint"]})
         with open(self.path) as f:
-            self.assertEqual(json.load(f)["watch"], [S + "GVL/rSetpoint", S + "PLC_PRG/bRun"])
+            self.assertEqual(json.load(f)["watch"], [{"path": S + "GVL/rSetpoint", "type": "leaf"}, {"path": S + "PLC_PRG/bRun", "type": "leaf"}])
         self.assertFalse(os.path.exists(self.path + ".tmp"))
         again = Core(self.path, FakeBus(), log=lambda m: None)
-        self.assertEqual(again.config["watch"], [S + "GVL/rSetpoint", S + "PLC_PRG/bRun"])
+        self.assertEqual(again.config["watch"], [{"path": S + "GVL/rSetpoint", "type": "leaf"}, {"path": S + "PLC_PRG/bRun", "type": "leaf"}])
+
+    def test_folder_entries_and_old_files(self):
+        self.core.update_config({"watch": [{"path": S + "G1/GantrySettings", "type": "folder"}, S + "GVL/rSetpoint",
+                                           {"path": S + "G1/GantrySettings", "type": "leaf"}]})
+        self.assertEqual(self.core.config["watch"], [{"path": S + "G1/GantrySettings", "type": "folder"},
+                                                     {"path": S + "GVL/rSetpoint", "type": "leaf"}])
+        with open(self.path, "w") as f:                          # a file written by 1.0.x: plain addresses
+            json.dump({"watch": [S + "GVL/rSetpoint"]}, f)
+        self.assertTrue(self.core.reload_if_changed())
+        self.assertEqual(self.core.config["watch"], [{"path": S + "GVL/rSetpoint", "type": "leaf"}])
+
+    def test_config_lives_in_the_renamed_app_folder(self):
+        import app.main
+        self.assertEqual(app.main.SNAP_NAME, "plc-data-explorer")
+        self.assertEqual(app.web.BASE, "/plc-data-explorer")
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "configs", "package-assets", "plc-data-explorer.package-manifest.json")) as f:
+            m = json.load(f)
+        self.assertEqual(m["configuration"]["appDirectories"][0]["name"], "plc-data-explorer")
+        self.assertEqual(m["services"]["proxyMapping"][0]["url"], "/plc-data-explorer")
 
     def test_bad_values_are_refused(self):
-        for bad in ({"watch": "x"}, {"watch": [1]}, {"watch": ["framework/x"]}, {"watch": ["plc/app/../x"]},
+        for bad in ({"watch": [{"path": S + "x", "type": "dir"}]}, {"watch": [{"path": S + "x", "extra": 1}]}, {"watch": "x"}, {"watch": [1]}, {"watch": ["framework/x"]}, {"watch": ["plc/app/../x"]},
                     {"other": 1}, {"watch": ["plc/app/A/sym/x"] * 1 + [f"plc/app/A/sym/{i}" for i in range(250)]}):
             with self.assertRaises(ConfigError):
                 self.core.update_config(bad)
@@ -298,7 +407,7 @@ class CoreTest(unittest.TestCase):
         with open(self.path, "w") as f:
             json.dump({"watch": [S + "PLC_PRG/bRun"]}, f)
         self.assertTrue(self.core.reload_if_changed())
-        self.assertEqual(self.core.config["watch"], [S + "PLC_PRG/bRun"])
+        self.assertEqual(self.core.config["watch"], [{"path": S + "PLC_PRG/bRun", "type": "leaf"}])
         self.assertFalse(self.core.reload_if_changed())
 
 
@@ -308,6 +417,7 @@ class WebTest(unittest.TestCase):
     def setUpClass(cls):
         cls.dir = tempfile.TemporaryDirectory()
         app.web.core = Core(os.path.join(cls.dir.name, "config.json"), FakeBus(), log=lambda m: None)
+        app.web.core.explorer.index.refresh(wait=True)
         app.web.www_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "www")
         cls.server = app.web.TcpServer(("127.0.0.1", 0), app.web.RequestHandler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
@@ -340,7 +450,7 @@ class WebTest(unittest.TestCase):
 
     def test_config_round_trip(self):
         self.assertEqual(self.call("PATCH", API + "config", {"watch": [S + "GVL/rSetpoint"]}), (200, app.web.core.config))
-        self.assertEqual(self.call("GET", API + "config")[1]["watch"], [S + "GVL/rSetpoint"])
+        self.assertEqual(self.call("GET", API + "config")[1]["watch"], [{"path": S + "GVL/rSetpoint", "type": "leaf"}])
         status, body = self.call("PATCH", API + "config", {"watch": ["x"]})
         self.assertEqual(status, 400)
         self.assertIn("plc/app", body["error"])
@@ -370,6 +480,15 @@ class WebTest(unittest.TestCase):
         req = urllib.request.Request(self.base + API + "apps", headers={"Authorization": "Bearer abc.def"})
         self.opener.open(req, timeout=5).read()
         self.assertEqual(app.web.core.bus.tokens[-1], "abc.def")
+
+    def test_suggest_and_index_routes(self):
+        r = self.call("GET", API + "suggest?q=g1/gan")[1]
+        self.assertEqual(r["suggestions"], [{"name": "GantrySettings", "insert": "GantrySettings", "folder": True}])
+        self.assertEqual(self.call("GET", API + "index/status")[1]["state"], "ready")
+        status = self.call("POST", API + "index/refresh", {})[1]
+        self.assertIn(status["state"], ("building", "ready"))
+        app.web.core.explorer.index.wait()
+        self.assertEqual(self.call("GET", API + "index/status")[1]["state"], "ready")
 
     def test_search_route(self):
         r = self.call("GET", API + "search?q=setpoint")[1]
