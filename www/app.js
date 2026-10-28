@@ -21,7 +21,8 @@ const enc = encodeURIComponent;
 
 const state = {};          // variable path -> {type, value, writable} or {error}
 const cells = new Set();   // every value cell on the page: {path, el, err, editing}
-const nodes = new Map();   // tree node path -> <li>
+const treeNodes = new Map();     // normal tree: node path -> <li>
+let filterNodes = new Map();     // the filtered tree (same paths, its own <li>s)
 let watch = [];            // pinned variable paths (kept in config.json)
 let writeOn = false;       // the header switch; deliberately not persisted
 
@@ -258,7 +259,7 @@ function relName(path) {
   return m ? m[1] + (m[2] ? "/" + m[2] : "") : path;
 }
 
-function buildNode(entry) {
+function buildNode(entry, map) {
   const li = el("li", "node");
   const row = el("div", "row" + (entry.app ? " app" : ""));
   row.dataset.path = entry.path;
@@ -271,7 +272,8 @@ function buildNode(entry) {
   name.title = entry.path.replace(/^plc\/app\//, "").replace("/sym", "");
   row.append(arrow, name);
   li.append(row);
-  nodes.set(entry.path, li);
+  li.map = map;
+  map.set(entry.path, li);
   if (entry.expandable) {
     if (entry.count !== undefined) name.append(el("span", "count", "(" + entry.count + ")"));
     const toggle = () => toggleNode(li, entry.path);
@@ -300,7 +302,7 @@ async function expandNode(li, path) {
     try {
       const r = await api("GET", "/children?path=" + enc(path));
       const ul = el("ul");
-      for (const c of r.children) ul.append(buildNode(c));
+      for (const c of r.children) ul.append(buildNode(c, li.map));
       li.ul = ul;
       li.loaded = true;
       li.append(ul);
@@ -342,10 +344,10 @@ async function loadTree() {
       return;
     }
     for (const a of r.apps) {
-      ul.append(buildNode({ name: a.name, path: a.path, expandable: a.hasSym, count: a.count, app: true }));
+      ul.append(buildNode({ name: a.name, path: a.path, expandable: a.hasSym, count: a.count, app: true }, treeNodes));
     }
     tree.append(ul);
-    for (const a of r.apps) if (a.hasSym) await expandNode(nodes.get(a.path), a.path);
+    for (const a of r.apps) if (a.hasSym) await expandNode(treeNodes.get(a.path), a.path);
   } catch (e) {
     tree.append(el("p", "hint", "Could not read the PLC applications: " + e.message));
   }
@@ -357,12 +359,12 @@ async function reveal(path) {
   let cur = m[1];
   const parts = m[2] ? m[2].split("/") : [];
   for (const part of parts) {
-    const li = nodes.get(cur);
+    const li = treeNodes.get(cur);
     if (!li) return;
     await expandNode(li, cur);
     cur += "/" + part;
   }
-  const li = nodes.get(cur);
+  const li = treeNodes.get(cur);
   if (!li) return;
   li.row.scrollIntoView({ block: "center" });
   li.row.classList.add("hit");
@@ -413,58 +415,105 @@ function renderWatch() {
   document.querySelectorAll(".pin").forEach(refreshPin);
 }
 
-// --- search -----------------------------------------------------------------------------------------
+// --- filter: a path query shown as the tree pruned to the matches ------------------------------------
 
+const OPEN_MATCHES = 30;   // matched folders opened one level; the rest open on click (each open is a request)
 let searchId = 0;
 let searchTimer = null;
 
 function clearSearch() {
   $("filter").value = "";
   searchId++;
+  $("filter-clear").hidden = true;
   $("results").hidden = true;
-  $("tree").hidden = false;
+  $("ftree").replaceChildren();
+  filterNodes = new Map();
+  $("tree").hidden = false;       // the normal tree was only hidden, so it keeps its expand state
+}
+
+function chainEntry(path, name, extra) {
+  return { name, label: /^\d+$/.test(name) ? "[" + name + "]" : name, path, ...extra };
 }
 
 async function runSearch() {
   const q = $("filter").value.trim();
   const id = ++searchId;
-  const box = $("results");
-  if (!q) { clearSearch(); return; }
+  $("filter-clear").hidden = !q;
+  if (!q.replace(/\//g, "").trim()) { if (!q) clearSearch(); return; }
   $("tree").hidden = true;
-  box.hidden = false;
-  box.replaceChildren(el("p", "hint", "Searching…"));
+  $("results").hidden = false;
+  const info = $("filter-info");
+  info.textContent = "Searching…";
   try {
     const r = await api("GET", "/search?q=" + enc(q));
     if (id !== searchId) return;
-    box.replaceChildren();
-    if (!r.results.length) box.append(el("p", "hint", "No variable matches '" + q + "'."));
-    for (const hit of r.results) {
-      const row = el("div", "result");
-      const a = el("a");
-      a.href = "#";
-      const rel = relName(hit.path);
-      const cut = rel.length - hit.name.length;
-      a.append(rel.slice(0, cut), el("b", "", hit.name));
-      a.title = hit.path;
-      a.onclick = (e) => { e.preventDefault(); clearSearch(); reveal(hit.path); };
-      row.append(a);
-      if (hit.leaf) {
-        const pin = el("button", "icon pin");
-        pin.dataset.path = hit.path;
-        pin.onclick = () => togglePin(hit.path);
-        refreshPin(pin);
-        row.append(pin);
+    const map = new Map();
+    const matches = new Map(r.results.map((m) => [m.path, m]));
+    // values of the matched variables, in one batch
+    const leaves = r.results.filter((m) => m.leaf).map((m) => m.path);
+    const vals = {};
+    if (leaves.length) for (const v of (await api("POST", "/values", { paths: leaves.slice(0, 500) })).values) vals[v.path] = v;
+    if (id !== searchId) return;
+    // the trie of matches and their ancestors, per application
+    const root = { kids: new Map() };
+    for (const m of r.results) {
+      const rel = m.path.split("/").slice(4);                 // below plc/app/<App>/sym
+      let node = root.kids.get(m.app);
+      if (!node) { node = { path: `plc/app/${m.app}/sym`, name: m.app, app: true, kids: new Map() }; root.kids.set(m.app, node); }
+      let path = node.path;
+      for (const seg of rel) {
+        path += "/" + seg;
+        if (!node.kids.has(seg)) node.kids.set(seg, { path, name: seg, kids: new Map() });
+        node = node.kids.get(seg);
       }
-      box.append(row);
     }
-    if (r.truncated) box.append(el("p", "hint", "More matches exist - type more of the name."));
+    const ul = el("ul", "tree");
+    let opened = 0;
+    async function fill(li, t) {
+      const m = matches.get(t.path);
+      if (m && !m.leaf) li.row.classList.add("match");
+      if (m && !m.leaf && opened < OPEN_MATCHES) { opened++; await expandNode(li, t.path); }
+      else if (t.kids.size) {
+        if (!li.ul) { li.ul = el("ul"); li.loaded = true; li.append(li.ul); }
+        li.row.querySelector(".arrow").classList.add("open");
+        li.ul.hidden = false;
+      }
+      for (const [name, kid] of t.kids) {
+        let cli = map.get(kid.path);
+        if (!cli) {
+          const mk = matches.get(kid.path);
+          const entry = mk && mk.leaf ? chainEntry(kid.path, name, { expandable: false, ...(vals[kid.path] || { error: "no value" }) })
+                                      : chainEntry(kid.path, name, { expandable: true });
+          cli = buildNode(entry, map);
+          li.ul.append(cli);
+        }
+        await fill(cli, kid);
+        if (id !== searchId) return;
+      }
+      if (m && m.leaf) li.row.classList.add("match");
+    }
+    for (const t of root.kids.values()) {
+      const li = buildNode({ name: t.name, path: t.path, expandable: true, app: true }, map);
+      ul.append(li);
+      await fill(li, t);
+      if (id !== searchId) return;
+    }
+    filterNodes = map;
+    $("ftree").replaceChildren(ul);
+    let text = r.total + (r.total === 1 ? " match" : " matches");
+    if (r.capped) text = `first ${r.results.length} of ${r.total} matches shown - type more of the path`;
+    if (!r.total) text = `No match for '${q}'`;
+    if (r.truncated) text += " (the tree is large: the search stopped at its limit and may miss some)";
+    if (opened >= OPEN_MATCHES) text += `; ${OPEN_MATCHES} matched folders opened, click the others`;
+    info.textContent = text;
   } catch (e) {
-    if (id === searchId) box.replaceChildren(el("p", "hint", "Search failed: " + e.message));
+    if (id === searchId) info.textContent = "Search failed: " + e.message;
   }
 }
 
 $("filter").oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 300); };
 $("filter").onkeydown = (e) => { if (e.key === "Escape") clearSearch(); };
+$("filter-clear").onclick = clearSearch;
 
 // --- live values ------------------------------------------------------------------------------------
 

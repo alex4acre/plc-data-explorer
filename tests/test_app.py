@@ -79,7 +79,7 @@ class ExplorerTest(unittest.TestCase):
         self.assertEqual(self.bus.tokens[-1], "tok")
 
     def test_browse_is_lazy_and_nested(self):
-        self.assertEqual(self.names(S.rstrip("/")), ["Diagnostics", "GVL", "PLC_PRG"])
+        self.assertEqual(self.names(S.rstrip("/")), ["Diagnostics", "G1", "GVL", "PLC_PRG", "PRG_G1_Pick"])
         self.assertNotIn(("browse", S + "GVL/stConfig"), self.bus.calls)
         gvl = {c["name"]: c for c in self.ex.children(S + "GVL")}
         self.assertTrue(gvl["stConfig"]["expandable"])
@@ -189,6 +189,54 @@ class ExplorerTest(unittest.TestCase):
         self.assertFalse(r["truncated"])
         self.assertLess(took, 10)
         self.assertEqual(len(ex.children("plc/app/Application/sym/G1/Grp00")), 80)
+
+    def paths(self, query):
+        return [r["path"][len(S):] for r in self.ex.search(query)["results"]]
+
+    def test_path_filter_matches_consecutive_levels(self):
+        # the match is the node of the LAST part, whose parent matches the part before
+        self.assertEqual(self.paths("G1/GantrySettings"), ["G1/GantrySettings"])
+        self.assertEqual(self.paths("g1/settings/stpid"), ["G1/GantrySettings/stPid"])
+        self.assertEqual(self.paths("G1/rKp"), [])                  # rKp is a grandchild, not a child, of G1
+        self.assertEqual(self.paths("PID/rK"), ["G1/GantrySettings/stPid/rKi", "G1/GantrySettings/stPid/rKp"])
+        self.assertEqual(self.paths("zzz/GantrySettings"), [])
+        self.assertEqual(self.paths("GantrySettings/zzz"), [])
+
+    def test_path_filter_is_substring_and_case_insensitive(self):
+        one = self.paths("g1")
+        self.assertIn("G1", one)
+        self.assertIn("PRG_G1_Pick", one)                           # any depth, substring
+        self.assertEqual(self.paths("GANTRY"), self.paths("gantry"))
+        self.assertEqual(self.paths(" /g1/ "), one)                 # empty parts and slashes are ignored
+        self.assertEqual(self.paths("g1/rpos"), ["PRG_G1_Pick/rPos"])      # the parent only has to contain "g1"
+        self.assertEqual(self.paths("gantrysettings/rpos"), [])
+
+    def test_path_filter_array_elements(self):
+        base = "G1/GantrySettings/aLimits/"
+        self.assertEqual(self.paths("aLimits/[2]"), [base + "2"])
+        self.assertEqual(self.paths("aLimits/2"), [base + "2"])
+        self.assertEqual(self.paths("gantry/alimits/[0]"), [base + "0"])
+        self.assertEqual(len(self.paths("aLimits/[")), 4)
+        self.assertEqual(self.paths("aLimits/[9]"), [])
+
+    def test_path_filter_optional_application_prefix(self):
+        self.assertEqual(self.paths("Application/G1/GantrySettings"), ["G1/GantrySettings"])
+        self.assertEqual(self.paths("Application/G1"), ["G1", "PRG_G1_Pick"])      # top level only
+        self.assertEqual(self.paths("Application/pos"), [])
+        self.assertEqual(self.paths("application/gantry"), [])       # ... and the application is exact, not a substring
+        self.assertEqual(self.paths("Legacy/G1"), [])                # another application
+        self.assertEqual(self.paths("Appl"), [])                     # the application is not a node
+
+    def test_path_filter_result_info(self):
+        r = self.ex.search("g1/GantrySettings")
+        self.assertEqual((r["total"], r["capped"]), (1, False))
+        self.assertFalse(r["results"][0]["leaf"])
+        self.assertTrue(self.ex.search("g1/nstate")["results"][0]["leaf"])
+        with mock.patch.object(explorer, "SEARCH_MAX_RESULTS", 5):
+            r = self.ex.search("n")
+        self.assertEqual((len(r["results"]), r["capped"]), (5, True))
+        self.assertGreater(r["total"], 5)
+        self.assertEqual(self.ex.search("/")["results"], [])
 
     def test_search(self):
         r = self.ex.search("TEMP")

@@ -9,7 +9,11 @@
 <body>
   <header>
     <h1>PLC Explorer</h1>
-    <input id="filter" type="search" placeholder="Find variable by name" autocomplete="off" spellcheck="false">
+    <span class="filterbox">
+      <input id="filter" type="text" placeholder="Filter by path, e.g. G1/Gantry" autocomplete="off" spellcheck="false"
+             title="Parts separated by / match consecutive levels (substring, any case); array elements as [0]">
+      <button id="filter-clear" class="icon" title="Clear the filter" hidden>×</button>
+    </span>
     <label class="switch" title="Allow changing values. Off again after every reload.">
       <input id="write-enable" type="checkbox">
       <span class="track"></span>
@@ -21,7 +25,10 @@
 
   <main>
     <section class="card" id="tree-card">
-      <div id="results" hidden></div>
+      <div id="results" hidden>
+        <div id="filter-info" class="hint"></div>
+        <div id="ftree"></div>
+      </div>
       <div id="tree"></div>
     </section>
 

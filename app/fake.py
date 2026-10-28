@@ -85,6 +85,21 @@ def default_nodes() -> dict:
     n.update(array_nodes(s + "PLC_PRG/aFlags", "bool8", [True, False, True]))
     n.update(array_nodes(s + "GVL/ctrl/POSE", "float32", [0.0] * 8))
     n[s + "GVL/aAxes"] = Var("flatbuffers", write=False)        # array of structs: the node reads as a whole, use the children
+    g = s + "G1/"
+    n.update({
+        g + "nState": Var("int32", 3),
+        g + "bHomed": Var("bool8", True),
+        g + "GantrySettings/rSpeed": Var("float64", 250.0),
+        g + "GantrySettings/nMode": Var("uint16", 2),
+        g + "GantrySettings/bEnabled": Var("bool8", False),
+        g + "GantrySettings/eZone": enum_var("enLibertyZones", "GoKart_1"),
+        g + "GantrySettings/stPid/rKp": Var("float32", 1.5),
+        g + "GantrySettings/stPid/rKi": Var("float32", 0.25),
+        g + "Drive/rTorque": Var("float32", fn=lambda: round(5 * math.sin(_t()), 3), write=False),
+        s + "PRG_G1_Pick/rPos": Var("float64", 12.5),
+        s + "PRG_G1_Pick/bBusy": Var("bool8", False),
+    })
+    n.update(array_nodes(g + "GantrySettings/aLimits", "float32", [-100.0, 100.0, -50.0, 50.0]))
     for i in range(3):
         n[s + f"GVL/aAxes/{i}/rPos"] = Var("float64", fn=lambda i=i: round(10 * i + 5 * math.sin(_t() + i), 3), write=False)
         n[s + f"GVL/aAxes/{i}/bEnabled"] = Var("bool8", i != 2)

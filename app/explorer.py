@@ -110,6 +110,16 @@ def natural_key(name: str):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
+def _part_matches(part: str, name: str) -> bool:
+    low = name.lower()
+    return part in low or (name.isdigit() and part in f"[{name}]")        # an array element 3 also matches "[3]"
+
+
+def _path_matches(parts: list, segs: list) -> bool:
+    """True if the last len(parts) names of segs match the parts in order."""
+    return len(segs) >= len(parts) and all(_part_matches(p, n) for p, n in zip(parts, segs[-len(parts):]))
+
+
 def check_path(path: str) -> str:
     path = (path or "").strip("/")
     if path != PLC_ROOT and not path.startswith(PLC_ROOT + "/") or ".." in path.split("/"):
@@ -276,10 +286,16 @@ class Explorer:
         return nodes, truncated
 
     def search(self, query: str, token: str = "") -> dict:
-        """{results: [{path, app, name, leaf}], truncated}: nodes whose name contains query (any case)."""
-        query = query.strip().lower()
-        if not query:
-            return {"results": [], "truncated": False}
+        """Path filter: {results: [{path, app, name, leaf}], total, capped, truncated}.
+
+        The query is split at "/"; each part is a case-insensitive substring of a node name and the parts
+        must match consecutive levels (part 2 a direct child of part 1, ...). A result is the node matched
+        by the LAST part. Array elements (children 0, 1, ...) also match as [0], [1]. The application name
+        may be given as an exact first part (Application/G1) but is not part of the path otherwise.
+        truncated: the tree walk hit a limit; capped: more than SEARCH_MAX_RESULTS matches."""
+        parts = [p.strip().lower() for p in query.split("/") if p.strip()]
+        if not parts:
+            return {"results": [], "total": 0, "capped": False, "truncated": False}
         results, truncated = [], False
         with self.bus.session(token):
             for app in self.apps_names():
@@ -294,13 +310,16 @@ class Explorer:
                         self._index[sym] = hit
                 truncated = truncated or hit[2]
                 parents = {p.rsplit("/", 1)[0] for p in hit[1]}
+                with_app = len(parts) > 1 and parts[0] == app.lower()
                 for path in hit[1]:
-                    name = path.rsplit("/", 1)[1]
-                    if query in name.lower():
-                        results.append({"path": path, "app": app, "name": name, "leaf": path not in parents})
-                        if len(results) >= SEARCH_MAX_RESULTS:
-                            return {"results": results, "truncated": True}
-        return {"results": results, "truncated": truncated}
+                    segs = path[len(sym) + 1:].split("/")
+                    if _path_matches(parts, segs) or (with_app and len(segs) == len(parts) - 1
+                                                       and _path_matches(parts[1:], segs)):
+                        results.append({"path": path, "app": app, "name": segs[-1], "leaf": path not in parents})
+        total = len(results)
+        results.sort(key=lambda r: natural_key(r["path"]))
+        return {"results": results[:SEARCH_MAX_RESULTS], "total": total, "capped": total > SEARCH_MAX_RESULTS,
+                "truncated": truncated}
 
     def apps_names(self) -> list:
         return sorted(self.bus.browse(PLC_ROOT), key=natural_key)

@@ -215,17 +215,59 @@ try:
     check(edit("GVL/ctrl/POSE/2", "2.5") and until(f"{val('GVL/ctrl/POSE/2')}.querySelector('.txt').textContent === '2.5'"), "one array element is editable")
     shot("write")
 
-    # filter
-    js("var f = document.getElementById('filter'); f.value = 'rmax'; f.dispatchEvent(new Event('input'))")
-    check(until("document.querySelectorAll('#results .result').length === 1"), "filter finds the variable by name")
-    check(js("return document.getElementById('tree').hidden") is True, "results replace the tree")
+    # path filter shown as a pruned tree
+    def set_filter(text):
+        js(f"var f = document.getElementById('filter'); f.value = {json.dumps(text)}; f.dispatchEvent(new Event('input'))")
+
+    def row(path, scope="#ftree"):
+        return f"document.querySelector('{scope} .row[data-path=\"{A}{path}\"]')"
+
+    set_filter("g1")
+    check(until("document.getElementById('filter-info').textContent === '2 matches'", 10), "filter says '2 matches'")
+    check(js("return document.getElementById('tree').hidden") is True, "the filtered tree replaces the normal tree")
+    check(js(f"return {row('G1')}.classList.contains('match') && {row('PRG_G1_Pick')}.classList.contains('match')"), "matched nodes are marked")
+    check(until(f"{row('G1/GantrySettings')} && {row('G1/nState')} && {row('PRG_G1_Pick/rPos')}"), "matched nodes are opened one level")
+    check(js(f"return !{row('GVL')} && !{row('PLC_PRG')}"), "other nodes are pruned")
+    check(js(f"return !{row('G1/GantrySettings/rSpeed')}"), "deeper folders stay closed")
+    check(text("G1/nState", "#ftree") == "3", "values are shown in the filtered tree")
     shot("filter")
-    js("document.querySelector('#results .result a').click()")
-    check(until(f"document.querySelector('.row.hit[data-path=\"{A}GVL/stConfig/stLimits/rMax\"]')"), "clicking a result reveals it in the tree")
-    check(js("return document.getElementById('filter').value") == "", "filter is cleared")
-    js("var f = document.getElementById('filter'); f.value = 'temp'; f.dispatchEvent(new Event('input'))")
-    check(until("document.querySelectorAll('#results .result').length >= 31"), "case-insensitive substring search")
+    js(f"{row('G1/GantrySettings')}.querySelector('.arrow').click()")
+    check(until(val("G1/GantrySettings/rSpeed", "#ftree")), "a deeper folder opens on click, unfiltered")
+    check(until(row("G1/GantrySettings/eZone")) and until(row("G1/GantrySettings/aLimits")), "everything below it is listed")
+
+    set_filter("g1/gantrysettings")
+    check(until("document.getElementById('filter-info').textContent === '1 match'", 10), "narrowed query: 1 match")
+    check(until(val("G1/GantrySettings/rSpeed", "#ftree")), "only that subtree, opened one level")
+    check(js(f"return !{row('PRG_G1_Pick')} && !{row('G1/nState')} && {row('G1/GantrySettings/stPid')} && !{row('G1/GantrySettings/stPid/rKp')}"),
+          "siblings are pruned and the struct stays closed")
+    check(edit("G1/GantrySettings/rSpeed", "300", "#ftree") and until(f"{val('G1/GantrySettings/rSpeed', '#ftree')}.querySelector('.txt').textContent === '300'"),
+          "a value is editable in the filtered tree")
+    check(api("POST", "values", {"paths": [A + "G1/GantrySettings/rSpeed"]})["values"][0]["value"] == 300.0, "the backend has it")
+    bool_click("G1/GantrySettings/bEnabled", "t", "#ftree")
+    check(until(f"{val('G1/GantrySettings/bEnabled', '#ftree')}.querySelector('button.t').classList.contains('active')"), "TRUE/FALSE buttons work in the filtered tree")
+    js(f"{val('G1/GantrySettings/eZone', '#ftree')}.click()")
+    check(until(f"{val('G1/GantrySettings/eZone', '#ftree')}.querySelector('select')"), "enum drop-down in the filtered tree")
+    js(f"{val('G1/GantrySettings/eZone', '#ftree')}.querySelector('select').dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape'}}))")
+    shot("filter2")
+
+    set_filter("alimits/[2]")
+    check(until(row("G1/GantrySettings/aLimits/2"), 10) and js("return document.getElementById('filter-info').textContent") == "1 match",
+          "array element found as [2]")
+    check(js(f"return {row('G1/GantrySettings/aLimits/2')}.querySelector('.name').firstChild.textContent") == "[2]", "element shown as [2]")
+    set_filter("G1/nothing")
+    check(until("document.getElementById('filter-info').textContent.startsWith('No match')", 10), "no match is reported")
+
+    set_filter("TEMP")
+    check(until("document.getElementById('filter-info').textContent === '31 matches'", 10), "case-insensitive search over the whole tree")
+
+    js("document.getElementById('filter-clear').click()")
+    check(js("return document.getElementById('tree').hidden") is False and js("return document.getElementById('results').hidden") is True
+          and js("return document.getElementById('filter').value") == "", "clearing restores the normal tree")
+    check(js(f"return {val('GVL/ctrl/POSE/2')} !== null && {val('GVL/ctrl/POSE/2')}.offsetParent !== null"), "its expand state is kept")
+    set_filter("rmax")
+    check(until("document.getElementById('filter-info').textContent === '1 match'", 10), "filter again")
     js("document.getElementById('filter').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+    check(js("return document.getElementById('tree').hidden") is False, "Esc clears the filter")
 
     # watch list
     js(f"document.querySelector('.row[data-path=\"{A}GVL/rSetpoint\"] .pin').click()")

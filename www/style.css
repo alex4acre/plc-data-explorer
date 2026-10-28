@@ -36,7 +36,9 @@ header {
 h1 { font-size: 18px; margin: 0; }
 h2 { font-size: 15px; margin: 0 0 10px; }
 
-#filter { flex: 1 1 200px; max-width: 420px; min-width: 0; }
+.filterbox { position: relative; flex: 1 1 200px; max-width: 420px; min-width: 0; display: flex; }
+#filter { flex: 1; min-width: 0; padding-right: 30px; }
+#filter-clear { position: absolute; right: 2px; top: 2px; height: 28px; font-size: 18px; }
 
 main {
   display: grid;
@@ -167,3 +169,6 @@ button.bool.f.active { background: #8a949e; border-color: #8a949e; color: #fff; 
 button.bool:disabled { cursor: default; opacity: .6; }
 button.bool.active:disabled { opacity: .85; }
 button.bool:not(:disabled):not(.active):hover { border-color: var(--accent); color: var(--accent); }
+
+.row.match > .name { background: var(--flash); border-radius: 3px; padding: 0 4px; font-weight: 600; }
+#filter-info { margin: 0 0 6px; }
