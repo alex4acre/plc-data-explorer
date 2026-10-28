@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "plc-explorer"
+version = "1.0.0"
+description = "Browse, watch and write PLC application variables on the Data Layer"
+requires-python = ">=3.10"
+dependencies = [
+    "ctrlx-datalayer<=3.6",
+    "ctrlx-fbs"
+]
+
+[project.scripts]
+app-main = "app.main:main"
+
+[tool.setuptools]
+packages = ["app"]

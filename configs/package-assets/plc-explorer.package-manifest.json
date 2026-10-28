@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.boschrexroth.com/ctrlx-automation/ctrlx-core/apps/package-manifest/package-manifest.v1.6.schema.json",
+  "version": "1.0.0",
+  "id": "plc-explorer",
+  "services": {
+    "proxyMapping": [
+      {
+        "name": "plc-explorer.web",
+        "url": "/plc-explorer",
+        "binding": "unix://{$SNAP_DATA}/package-run/plc-explorer/web.sock",
+        "restricted": [
+          "/plc-explorer/api"
+        ]
+      }
+    ]
+  },
+  "menus": {
+    "sidebar": [
+      {
+        "id": "plc-explorer",
+        "title": "PLC Explorer",
+        "icon": "bosch-ic-automation",
+        "link": "/plc-explorer/?token=${bearertoken}",
+        "target": "embedded",
+        "items": []
+      }
+    ],
+    "overview": [
+      {
+        "id": "plc-explorer",
+        "title": "PLC Explorer",
+        "description": "Browse, watch and write PLC application variables on the Data Layer",
+        "icon": "bosch-ic-automation",
+        "link": "/plc-explorer/?token=${bearertoken}"
+      }
+    ]
+  },
+  "commands": {
+    "activeConfiguration": {
+      "load": [
+        {
+          "id": "plc-explorer",
+          "subject": "PLC Explorer configuration",
+          "url": "/plc-explorer/api/v1/admin/cfg/load"
+        }
+      ],
+      "save": [
+        {
+          "id": "plc-explorer",
+          "subject": "PLC Explorer configuration",
+          "url": "/plc-explorer/api/v1/admin/cfg/save"
+        }
+      ]
+    }
+  },
+  "configuration": {
+    "appDirectories": [
+      {
+        "name": "plc-explorer",
+        "description": "PLC Explorer configuration",
+        "icon": "bosch-ic-automation",
+        "copyOnLoad": true,
+        "writeProtected": false
+      }
+    ],
+    "appPrivateFiles": [
+      "^plc-explorer/.*\\.tmp$"
+    ]
+  }
+}
