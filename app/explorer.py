@@ -123,7 +123,8 @@ class Explorer:
         self.bus = bus
         self._lock = threading.Lock()
         self._index = {}        # sym path -> (time, [path], truncated)
-        self._ops = {}          # node path -> (time, writable)
+        self._ops = {}          # node path -> (time, (writable, read type))
+        self._enums = {}        # enum schema node -> allowed names
 
     # --- browsing ------------------------------------------------------------------------------------
 
@@ -143,7 +144,8 @@ class Explorer:
 
     def children(self, path: str, token: str = "") -> list:
         """The children of a node: [{name, path, expandable, count}] for nodes with children and
-        [{name, path, type, value, writable}] (or "error") for variables."""
+        [{name, label, path, type, value, writable}] (or "error") for variables. Nodes with children are folders
+        (structs, function block instances, arrays) whatever they read as themselves."""
         path = check_path(path)
         out = []
         with self.bus.session(token):
@@ -153,37 +155,75 @@ class Explorer:
                     grand = self.bus.browse(child)
                 except BusError:
                     grand = []
+                # array elements are children named 0, 1, ... (the array node itself reads as an array too)
+                label = f"[{name}]" if name.isdigit() else name
                 if grand:
-                    out.append({"name": name, "path": child, "expandable": True, "count": len(grand)})
+                    out.append({"name": name, "label": label, "path": child, "expandable": True, "count": len(grand)})
                 else:
-                    out.append({"name": name, "path": child, "expandable": False, **self._entry(child)})
+                    out.append({"name": name, "label": label, "path": child, "expandable": False, **self._entry(child)})
         return out
 
     def _entry(self, path: str) -> dict:
-        """Type, value and whether it is writable for one variable, or an error text."""
+        """Type, value and whether it is writable for one variable, or an error text.
+
+        Enums are "object" nodes on the device ({"<EnumType>": "<Name>"}); they show as type "enum" with the
+        name as value, the enum type and the schema node to take the allowed names from. Any other object
+        (a struct read as a whole) is shown but never editable."""
         try:
             type_name, value = self.bus.read_typed(path)
         except BusError as e:
             return {"error": str(e), "code": e.code}
-        return {"type": type_name, "value": value, "writable": self._writable(path)}
+        writable, read_type = self._meta(path)
+        if type_name in ("flatbuffers", "object"):
+            if isinstance(value, dict) and len(value) == 1 and isinstance(next(iter(value.values())), str):
+                enum_type, name = next(iter(value.items()))
+                return {"type": "enum", "value": name, "writable": writable, "enumType": enum_type,
+                        "schema": read_type}
+            return {"type": "object", "value": value, "writable": False}
+        return {"type": type_name, "value": value, "writable": writable}
 
-    def _writable(self, path: str, fresh=False) -> bool:
+    def _meta(self, path: str, fresh=False):
+        """(writable, read type address) from the metadata, cached for OPS_TTL_S (fresh=True: ask again and raise)."""
         now = time.monotonic()
         with self._lock:
             hit = self._ops.get(path)
             if hit and now - hit[0] < OPS_TTL_S and not fresh:
                 return hit[1]
         try:
-            writable = bool(self.bus.metadata(path)["operations"].get("write"))
+            md = self.bus.metadata(path)
+            result = (bool(md["operations"].get("write")), md["references"].get("readType", ""))
         except BusError:
             if fresh:
                 raise
-            writable = False
+            result = (False, "")
         with self._lock:
             if len(self._ops) > 20000:
                 self._ops.clear()
-            self._ops[path] = (now, writable)
-        return writable
+            self._ops[path] = (now, result)
+        return result
+
+    def enum_values(self, schema: str, token: str = "") -> list:
+        """The allowed names of an enum type from its JSON schema node (types/plc/app/...), cached per type."""
+        schema = (schema or "").strip("/")
+        if not schema.startswith("types/plc/app/") or ".." in schema.split("/"):
+            raise WriteError("only enum types below types/plc/app/ are available", "FORBIDDEN", 403)
+        with self._lock:
+            if schema in self._enums:
+                return self._enums[schema]
+        with self.bus.session(token):
+            doc = self.bus.read_schema(schema, token)
+        names = []
+        defs = doc.get("definitions", {}) if isinstance(doc, dict) else {}
+        want = schema.rsplit("/", 1)[1]
+        for key in [want] + list(defs):
+            if isinstance(defs.get(key), dict) and isinstance(defs[key].get("enum"), list):
+                names = [str(n) for n in defs[key]["enum"]]
+                break
+        if not names:
+            raise WriteError(f"no enum values found in {schema}", "NO_ENUM", 502)
+        with self._lock:
+            self._enums[schema] = names
+        return names
 
     # --- values --------------------------------------------------------------------------------------
 
@@ -199,10 +239,18 @@ class Explorer:
         """Converts value to the node's own type and writes it; returns the node as read back."""
         path = check_path(path)
         with self.bus.session(token):
-            if not self._writable(path, fresh=True):
+            writable, read_type = self._meta(path, fresh=True)
+            if not writable:
                 raise WriteError("This variable is read-only", "READ_ONLY", 403)
-            type_name, _ = self.bus.read_typed(path)
-            self.bus.write(path, convert(type_name, value))
+            type_name, current = self.bus.read_typed(path)
+            if type_name in ("flatbuffers", "object") and isinstance(current, dict) and len(current) == 1:
+                enum_type = next(iter(current))
+                names = self.enum_values(read_type, token)
+                if str(value) not in names:
+                    raise WriteError(f"'{value}' is not a value of {enum_type} ({', '.join(names)})")
+                self.bus.write(path, {enum_type: str(value)})        # written as JSON, the form it is read in
+            else:
+                self.bus.write(path, convert("object" if type_name == "flatbuffers" else type_name, value))
             return {"path": path, **self._entry(path)}
 
     # --- search --------------------------------------------------------------------------------------

@@ -10,7 +10,7 @@ or by hand:  apt install ./ctrlx-datalayer-*.deb;  python3 -m venv v;  v/bin/pip
              v/bin/python tests/integration/dl_check.py
 
 The app only is a client, so this test registers a PLC-like tree as a provider (plc/app/Application/sym/...,
-as assumed for a ctrlX PLC) and browses, reads and writes it through the app's classes.
+as probed on a CORE X3) and browses, reads and writes it through the app's classes.
 """
 
 import os
@@ -130,6 +130,10 @@ def build_tree(provider):
             keep.append(Node(provider, S + f, children=kids))
     for k, (t, v) in var.items():
         keep.append(Node(provider, S + k, t, v))
+    # an array as the device presents it: reads as an array AND has children 0, 1, 2
+    keep[-len(var) + list(var).index("PLC_PRG/aSamples")].children = ["0", "1", "2"]
+    for i, v in enumerate([10, 20, 30]):
+        keep.append(Node(provider, S + f"PLC_PRG/aSamples/{i}", "int32", v))
     keep.append(Node(provider, S + "GVL/nVersion", "uint32", 7, write=False))
     keep.append(Node(provider, S + "GVL/bStop", "bool8", False, denied=True))
     return keep
@@ -142,6 +146,10 @@ def expect_error(fn, exc, text, needle=""):
         check(needle in str(e) or needle in getattr(e, "code", ""), f"{text} ({e})")
         return
     check(False, text)
+
+
+# Enums ({"<EnumType>": "<Name>"} flatbuffers objects written with write_json_sync) can't be mimicked by a local
+# provider without the PLC's type files, so their conversion is covered by the unit tests only.
 
 
 def main():
@@ -164,11 +172,20 @@ def main():
         check(cfg["stConfig"]["expandable"] and cfg["stConfig"]["count"] == 2, "struct node is expandable with a count")
         check(cfg["nVersion"]["writable"] is False and cfg["bStop"]["writable"] is True, "writable flags from metadata")
 
+        prg = {c["name"]: c for c in ex.children(S + "PLC_PRG")}
+        check(prg["aSamples"]["expandable"] and prg["aSamples"]["count"] == 3 and "value" not in prg["aSamples"],
+              "array node with children is a folder")
+        elems = ex.children(S + "PLC_PRG/aSamples")
+        check([(e["label"], e["type"], e["value"]) for e in elems] == [("[0]", "int32", 10), ("[1]", "int32", 20), ("[2]", "int32", 30)],
+              "array elements are scalar children")
+        check(ex.write(S + "PLC_PRG/aSamples/1", "25")["value"] == 25, "write one array element")
+        ex.write(S + "PLC_PRG/aSamples/1", "20")
+
         # typed reads, all in one batch
         kinds = {"bRun": ("bool8", True), "nSmall": ("int8", -5), "nByte": ("uint8", 200), "nShort": ("int16", 1200),
                  "nUshort": ("uint16", 65000), "nDint": ("int32", 100000), "nUdint": ("uint32", 4000000000),
                  "nLint": ("int64", 9000000000), "nUlint": ("uint64", 12345678901), "rTemp": ("float32", 21.5),
-                 "rSine": ("float64", 50.25), "sMessage": ("string", "Ready"), "aSamples": ("array_int32", [10, 20, 30])}
+                 "rSine": ("float64", 50.25), "sMessage": ("string", "Ready"), "aSamples": ("array_int32", [10, 20, 30])}  # a whole array still reads
         got = {v["path"].rsplit("/", 1)[1]: v for v in ex.values([S + "PLC_PRG/" + n for n in kinds] + [S + "PLC_PRG/nope"])}
         for name, (t, value) in kinds.items():
             check((got[name].get("type"), got[name].get("value")) == (t, value), f"read {name} -> {got[name]}")
@@ -180,7 +197,7 @@ def main():
                                      ("nUdint", "4294967295", 4294967295), ("nLint", "-9000000000", -9000000000),
                                      ("nUlint", "18446744073709551615", 18446744073709551615),
                                      ("rTemp", "3.5", 3.5), ("rSine", "1.25", 1.25), ("sMessage", "Hello", "Hello"),
-                                     ("aSamples", "[1, 2, 3]", [1, 2, 3])):
+                                     ):
             r = ex.write(S + "PLC_PRG/" + name, text)
             check(r["value"] == expected and ex.values([S + "PLC_PRG/" + name])[0]["value"] == expected, f"write {name} {text}")
         expect_error(lambda: ex.write(S + "PLC_PRG/nSmall", "128"), WriteError, "int8 out of range is refused", "int8")

@@ -114,7 +114,11 @@ try:
     first = text("PLC_PRG/nCounter")
     check(until(f"{val('PLC_PRG/nCounter')}.querySelector('.txt').textContent !== {json.dumps(first)}", 5), "live value changes (counter)")
     check("uint16" in js(f"return {val('PLC_PRG/nCounter')}.title"), "type shown as a tooltip")
-    check(text("PLC_PRG/sMessage") == '"Ready"' and text("PLC_PRG/aSamples") == "[10, 20, 30, 40, 50]", "string and array formats")
+    check(text("PLC_PRG/sMessage") == '"Ready"', "string format")
+    check(text("PLC_PRG/eMode") == "Auto", "enum shows its name")
+    check("enum E_Mode" in js(f"return {val('PLC_PRG/eMode')}.title"), "enum type in the tooltip")
+    check(js(f"return document.querySelector('.row[data-path=\"{A}PLC_PRG/aSamples\"] .count').textContent") == "(5)"
+          and js(f"return !document.querySelector('.val[data-path=\"{A}PLC_PRG/aSamples\"]')"), "array is a folder with a count, no value of its own")
     shot("tree")
 
     # writing is off by default
@@ -159,6 +163,24 @@ try:
           "DL_PERMISSION_DENIED shown inline")
     expand("GVL/stConfig")
     check(until(val("GVL/stConfig/nId")), "nested struct expands")
+
+    # enum drop-down
+    check(text("GVL/eZone") == "Infeed", "GVL enum read")
+    js(f"{val('GVL/eZone')}.click()")
+    check(until(f"{val('GVL/eZone')}.querySelector('select')"), "enum edit shows a drop-down")
+    check(js(f"return [...{val('GVL/eZone')}.querySelectorAll('option')].map(o => o.textContent).join()") == "Infeed,GoKart_1,GoKart_2",
+          "drop-down lists the enum names")
+    js(f"var s = {val('GVL/eZone')}.querySelector('select'); s.value = 'GoKart_1'; s.dispatchEvent(new Event('change'))")
+    check(until(f"{val('GVL/eZone')}.querySelector('.txt').textContent === 'GoKart_1'"), "choosing a name writes the enum")
+    check(api("POST", "values", {"paths": [A + "GVL/eZone"]})["values"][0]["value"] == "GoKart_1", "the backend has the enum name")
+
+    # array elements
+    expand("GVL/ctrl")
+    check(until(f"document.querySelector('.row[data-path=\"{A}GVL/ctrl/POSE\"]')"), "ctrl loaded")
+    expand("GVL/ctrl/POSE")
+    check(until(val("GVL/ctrl/POSE/2")), "array elements load")
+    check(js(f"return document.querySelector('.row[data-path=\"{A}GVL/ctrl/POSE/2\"] .name').firstChild.textContent") == "[2]", "elements are labelled [2]")
+    check(edit("GVL/ctrl/POSE/2", "2.5") and until(f"{val('GVL/ctrl/POSE/2')}.querySelector('.txt').textContent === '2.5'"), "one array element is editable")
     shot("write")
 
     # filter

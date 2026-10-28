@@ -36,6 +36,7 @@ ROUTES = [
     ("POST", r"/values", "post_values"),
     ("PUT", r"/node", "write_node"),
     ("GET", r"/search", "get_search"),
+    ("GET", r"/enum", "get_enum"),
     ("POST", r"/admin/cfg/load", "cfg_load"),
     ("POST", r"/admin/cfg/save", "cfg_save"),
 ]
@@ -192,6 +193,9 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
         if not path or "value" not in d:
             raise HttpError(400, 'path and {"value": ...} are needed')
         self.send_json(200, core.explorer.write(path, d["value"], self.token()))
+
+    def get_enum(self):
+        self.send_json(200, {"values": core.explorer.enum_values(self.q("schema"), self.token())})
 
     def get_search(self):
         self.send_json(200, core.explorer.search(self.q("q"), self.token()))

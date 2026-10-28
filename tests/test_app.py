@@ -4,6 +4,8 @@
 
 import json
 import os
+import sys
+import time
 import tempfile
 import threading
 import unittest
@@ -17,7 +19,7 @@ from app import explorer
 from app.bus import BusError
 from app.core import ConfigError, Core
 from app.explorer import Explorer, WriteError, convert
-from app.fake import FakeBus
+from app.fake import FakeBus, default_nodes, filler_nodes
 
 
 S = "plc/app/Application/sym/"
@@ -83,7 +85,8 @@ class ExplorerTest(unittest.TestCase):
         self.assertTrue(gvl["stConfig"]["expandable"])
         self.assertEqual(gvl["stConfig"]["count"], 3)
         self.assertEqual(gvl["aAxes"]["count"], 3)
-        self.assertEqual(self.names(S + "GVL/aAxes"), ["[0]", "[1]", "[2]"])
+        self.assertEqual(self.names(S + "GVL/aAxes"), ["0", "1", "2"])
+        self.assertEqual([c["label"] for c in self.ex.children(S + "GVL/aAxes")], ["[0]", "[1]", "[2]"])
         self.assertEqual(self.names(S + "GVL/stConfig/stLimits"), ["bEnabled", "rMax", "rMin"])
         leaf = gvl["rSetpoint"]
         self.assertEqual((leaf["type"], leaf["value"], leaf["writable"]), ("float64", 100.0, True))
@@ -121,7 +124,8 @@ class ExplorerTest(unittest.TestCase):
         self.assertEqual((r["type"], r["value"]), ("int16", 42))
         self.assertEqual(self.ex.write(S + "PLC_PRG/rTemp", "3,5")["value"], 3.5)
         self.assertIs(self.ex.write(S + "PLC_PRG/bAlarm", True)["value"], True)
-        self.assertEqual(self.ex.write(S + "PLC_PRG/aSamples", "[1,2,3,4,5]")["value"], [1, 2, 3, 4, 5])
+        self.assertEqual(self.ex.write(S + "PLC_PRG/aSamples/2", "7")["value"], 7)
+        self.assertEqual(self.ex.values([S + "PLC_PRG/aSamples"])[0]["value"], [10, 20, 7, 40, 50])
         self.assertEqual(self.ex.write(S + "PLC_PRG/sMessage", "Hi")["value"], "Hi")
 
     def test_write_range_and_bad_input_do_not_reach_the_bus(self):
@@ -143,6 +147,49 @@ class ExplorerTest(unittest.TestCase):
             self.ex.write(S + "GVL/bEmergencyStop", True)
         self.assertEqual(cm.exception.code, "DL_PERMISSION_DENIED")
 
+    def test_array_is_a_folder_with_element_children(self):
+        pose = S + "GVL/ctrl/POSE"
+        self.assertEqual(self.names(pose), [str(i) for i in range(8)])
+        parent = {c["name"]: c for c in self.ex.children(S + "GVL/ctrl")}["POSE"]
+        self.assertTrue(parent["expandable"] and parent["count"] == 8 and "value" not in parent)
+        self.assertEqual(self.ex.values([pose])[0]["type"], "array_float32")
+        self.assertEqual(self.ex.write(pose + "/3", "1.5")["value"], 1.5)
+        self.assertEqual(self.ex.values([pose])[0]["value"][3], 1.5)
+
+    def test_struct_value_is_not_editable(self):
+        entry = self.ex.values([S + "GVL/aAxes"])[0]
+        self.assertEqual((entry["type"], entry["writable"]), ("object", False))
+
+    def test_enum_is_read_as_a_name_and_written_as_object_json(self):
+        e = self.ex.values([S + "GVL/eZone"])[0]
+        self.assertEqual((e["type"], e["value"], e["enumType"], e["writable"]),
+                         ("enum", "Infeed", "enLibertyZones", True))
+        self.assertEqual(e["schema"], "types/plc/app/Application/enLibertyZones")
+        self.assertEqual(self.ex.enum_values(e["schema"]), ["Infeed", "GoKart_1", "GoKart_2"])
+        n = len(self.bus.calls)
+        self.ex.enum_values(e["schema"])                                    # cached per type
+        self.assertEqual(self.ex.write(S + "GVL/eZone", "GoKart_2")["value"], "GoKart_2")
+        self.assertEqual(self.bus.nodes[S + "GVL/eZone"].value, {"enLibertyZones": "GoKart_2"})
+        with self.assertRaises(WriteError) as cm:
+            self.ex.write(S + "GVL/eZone", "Nowhere")
+        self.assertIn("GoKart_1", str(cm.exception))
+        with self.assertRaises(WriteError):
+            self.ex.enum_values("types/datalayer/bool8")
+
+    def test_search_at_the_size_of_a_real_project(self):
+        nodes = default_nodes()
+        nodes.update(filler_nodes(1600))
+        bus = FakeBus(nodes)
+        ex = Explorer(bus)
+        t = time.monotonic()
+        r = ex.search("rval07")
+        took = time.monotonic() - t
+        print(f"search over {len(nodes)} variables: {took:.2f} s, {len(r['results'])} results", file=sys.stderr)
+        self.assertEqual(len(r["results"]), 20)
+        self.assertFalse(r["truncated"])
+        self.assertLess(took, 10)
+        self.assertEqual(len(ex.children("plc/app/Application/sym/G1/Grp00")), 80)
+
     def test_search(self):
         r = self.ex.search("TEMP")
         paths = [x["path"] for x in r["results"]]
@@ -155,7 +202,7 @@ class ExplorerTest(unittest.TestCase):
         self.assertEqual(self.ex.search("stconfig")["results"][0]["leaf"], False)
         self.assertEqual(self.ex.search("zzz")["results"], [])
         self.assertEqual(self.ex.search("  ")["results"], [])
-        self.assertEqual(self.ex.search("[1]")["results"][0]["path"], S + "GVL/aAxes/[1]")
+        self.assertEqual(self.ex.search("axes")["results"][0]["path"], S + "GVL/aAxes")
 
     def test_search_is_cached_and_limited(self):
         self.ex.search("a")

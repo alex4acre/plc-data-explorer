@@ -13,23 +13,24 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap). Generated from the ctr
 - Tree: one root per PLC application under `plc/app` (the `sym` level is hidden), then POUs/GVLs, variables, struct members, array elements. Nodes are browsed when expanded. An application without symbols shows "No variables published - add a Symbol configuration in PLC Engineering".
 - Values of visible variables refresh every 0.5 s in ONE batched request (`POST /values`); changed values flash. The data type is the tooltip of a value.
 - Writing: switch "Write enabled" (off after every reload). Click a value, Enter writes, Esc cancels; booleans are a toggle. The text is converted to the node's own type (bool, int8..uint64 with range check, float32/64, string, arrays as a JSON list); read-only variables (metadata) get no edit field. Errors (bad input, read-only, DL_PERMISSION_DENIED, other Data Layer errors) show under the variable.
-- Filter: case-insensitive name search over the whole symbol tree. The backend walks the tree breadth first (depth 12, 5000 nodes, 20 s per application) and caches the walk for 30 s; results are a flat list, click reveals the variable in the tree.
+- Filter: case-insensitive name search over the whole symbol tree. The backend walks the tree breadth first (depth 12, 5000 nodes, 20 s per application, see below) and caches the walk for 30 s; results are a flat list, click reveals the variable in the tree.
 - Watch list: `+` pins a variable, `x` removes it; saved in config.json.
 
-## What is assumed about the real PLC tree (not verified on a controller)
+## The real PLC tree (probed read-only on a CORE X3)
 
-Documented: PLC symbols are published below `plc/app/<Application>/sym/` when a symbol configuration exists (the SDK only mentions `plc/app/Appl/...` addresses in its OPC UA mapping docs); Data Layer nodes carry a Variant value and metadata with allowed operations; arrays of simple types are Variant arrays (`array_int32`, ...).
+Verified:
+- `plc/app/Application/sym` holds the POUs/GVLs (G1, GVL, HMI, IO, ...); over 1500 nodes, G1 alone has 80 children.
+- Nodes with children are folders: structs and function block instances read as type `object` (the whole struct) and their members are children; the parent value is neither polled nor edited.
+- Arrays: the parent reads as an array (`POSE` -> 8 floats, metadata extension `arrayDimensions`) AND has scalar children `0`, `1`, ... The UI shows them as folders with elements labelled `[0]`, `[1]`, each editable on its own; whole arrays are not edited.
+- Enums are `object` nodes without children: value `{"<EnumType>": "<Name>"}`, metadata readType/writeType `types/plc/app/Application/<EnumType>`. That type node holds a JSON schema (`definitions.<EnumType>.enum` lists the names). The UI shows the name; with writing on it offers a drop-down (names fetched once per type, `GET /api/v1/enum`). A write sends the same object form as JSON (`write_json_sync`).
+- Metadata: `operations.read/write`; leaf types seen: bool8, int8, int32, uint8/16/32/64, float32, float64, string, object (enum).
 
-Assumed (the fake and the dl_check follow these; check them on a device):
-- POUs/GVLs are child nodes of `sym`, variables are child nodes of those, struct members child nodes of the struct node.
-- An array of simple types is one node with an array Variant (shown as `[1, 2, 3]`, edited as a JSON list of the same length).
-- An array of structs is a node with children named `[0]`, `[1]`, ... (the app shows any node with children as expandable, so other naming works too).
-- An enum is an integer node (the value is shown as a number, no enumeration names).
-- A variable has no children (browse is empty or fails); a struct node has children and no value.
-- A node's allowed write operation in metadata means writable; the write can still be refused with DL_PERMISSION_DENIED.
-- Structs/other flatbuffers values read as JSON objects are shown but not editable.
+Still unverified on a device (the fake and `dl_check` follow the above):
+- Reading the enum type node through the Python client: the app tries a string/flatbuffers read and falls back to the REST API (`https://localhost/automation/api/v2/nodes/...`) with the caller's token.
+- Writing an enum with `write_json_sync` (a local provider can't mimic the PLC's flatbuffers type; covered by unit tests with the fake only).
 - 64-bit values above 2^53 lose precision in the browser (JSON numbers).
-- The search cache is shared by all users (it holds only names, but a user without browse rights on a node could see its name from another user's walk).
+- The search cache is shared by all users (names only).
+- Search: breadth first, depth 12, 5000 nodes, 20 s per application; with 1686 variables the fake needs about 1.2 s.
 
 ## Layout
 

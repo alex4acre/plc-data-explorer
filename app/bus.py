@@ -100,6 +100,34 @@ class DatalayerBus:
                 self._check(result, f"read {address}")
                 return v.get_type().name.lower(), self._to_python(address, v)
 
+    def read_schema(self, address: str, token: str = "") -> dict:
+        """The JSON schema of a type node (e.g. an enum, types/plc/app/Application/<EnumType>).
+        Read through the client first; if the library doesn't hand it over as text, ask the REST API
+        with the caller's token."""
+        with self.lock:
+            result, v = self.client.read_sync(address)
+            with v:
+                if result == self._Result.OK:
+                    try:
+                        if v.get_type() == self._VariantType.STRING:
+                            return json.loads(v.get_string())
+                        if v.get_type() == self._VariantType.FLATBUFFERS:
+                            return json.loads(bytes(v.get_flatbuffers()).decode("utf-8"))
+                    except ValueError:
+                        pass
+        import ssl
+        import urllib.request
+        req = urllib.request.Request("https://localhost/automation/api/v2/nodes/" + address,
+                                     headers={"Authorization": "Bearer " + token})
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE        # the controller's own certificate
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=10) as r:
+                doc = json.loads(r.read())
+        except Exception as e:
+            raise BusError(f"read schema {address}: {e}", "DL_FAILED") from e
+        return doc if "definitions" in doc or "$ref" in doc else doc.get("value", {})
+
     def write(self, address: str, value):
         """Writes in the node's current type (read first, as the ctrlX samples do)."""
         with self.lock:

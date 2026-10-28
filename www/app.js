@@ -61,6 +61,7 @@ function fmtItem(type, v) {
 }
 
 function fmt(s) {
+  if (s && s.type === "enum") return s.value;
   if (!s || s.value === undefined || s.value === null) return "-";
   if (s.type.startsWith("array_")) {
     const t = s.type.slice(6);
@@ -69,6 +70,10 @@ function fmt(s) {
   }
   if (typeof s.value === "object") return JSON.stringify(s.value);
   return fmtItem(s.type, s.value);
+}
+
+function typeLabel(s) {
+  return s.type === "enum" ? "enum " + s.enumType : s.type;
 }
 
 function editText(s) {
@@ -113,7 +118,7 @@ function renderCell(cell, flash) {
   const changed = cell.txt.textContent !== text;
   cell.txt.textContent = text;
   cell.cb.checked = s.value === true;
-  box.title = s.type + (s.writable ? "" : " (read-only)") + (text.length > 40 ? "\n" + text : "");
+  box.title = typeLabel(s) + (s.writable ? "" : " (read-only)") + (text.length > 40 ? "\n" + text : "");
   if (changed && flash) {
     box.classList.add("flash");
     setTimeout(() => box.classList.remove("flash"), 400);
@@ -125,9 +130,23 @@ function showErr(cell, msg) {
   cell.err.hidden = !msg;
 }
 
+function entryState(e) {
+  return { type: e.type, value: e.value, writable: e.writable, enumType: e.enumType, schema: e.schema };
+}
+
+const enumCache = {};      // schema node -> Promise of the allowed names (fetched once per type)
+
+function enumNames(schema) {
+  if (!enumCache[schema]) {
+    enumCache[schema] = api("GET", "/enum?schema=" + enc(schema)).then((r) => r.values);
+    enumCache[schema].catch(() => delete enumCache[schema]);
+  }
+  return enumCache[schema];
+}
+
 function setState(path, entry) {
   const old = state[path];
-  state[path] = entry.error ? { error: entry.error } : { type: entry.type, value: entry.value, writable: entry.writable };
+  state[path] = entry.error ? { error: entry.error } : entryState(entry);
   for (const c of cells) {
     if (c.path !== path) continue;
     if (!c.el.isConnected) { cells.delete(c); continue; }
@@ -140,6 +159,7 @@ function setState(path, entry) {
 function startEdit(cell) {
   const s = state[cell.path];
   if (!writeOn || !s || s.error || !s.writable || s.type === "bool8" || cell.editing) return;
+  if (s.type === "enum") return startEnumEdit(cell, s);
   cell.editing = true;
   const input = el("input");
   input.type = "text";
@@ -162,6 +182,34 @@ function startEdit(cell) {
   input.onblur = () => { if (cell.editing && !input.busy) { showErr(cell, ""); done(); } };
 }
 
+async function startEnumEdit(cell, s) {
+  cell.editing = true;
+  const select = el("select");
+  cell.el.classList.add("editing");
+  cell.el.append(select);
+  const done = () => {
+    cell.editing = false;
+    select.remove();
+    cell.el.classList.remove("editing");
+    renderCell(cell, false);
+  };
+  try {
+    for (const n of await enumNames(s.schema)) {
+      const o = el("option", "", n);
+      o.selected = n === s.value;
+      select.append(o);
+    }
+  } catch (e) {
+    showErr(cell, "Could not read the enum values: " + e.message);
+    done();
+    return;
+  }
+  select.focus();
+  select.onchange = async () => { if (await writeValue(cell, select.value)) done(); };
+  select.onkeydown = (e) => { if (e.key === "Escape") { showErr(cell, ""); done(); } };
+  select.onblur = () => { if (cell.editing) { showErr(cell, ""); done(); } };
+}
+
 async function writeValue(cell, value) {
   try {
     const r = await api("PUT", "/node?path=" + enc(cell.path), { value });
@@ -179,7 +227,7 @@ $("write-enable").onchange = (e) => {
   writeOn = e.target.checked;
   document.body.classList.toggle("writeon", writeOn);
   if (!writeOn) {
-    for (const c of cells) { if (c.editing) c.el.querySelector("input[type=text]").blur(); showErr(c, ""); }
+    for (const c of cells) { if (c.editing) c.el.querySelector("input[type=text], select").blur(); showErr(c, ""); }
   }
 };
 
@@ -199,7 +247,7 @@ function buildNode(entry) {
   arrow.append(el("span", "tri", "▶"));
   arrow.tabIndex = entry.expandable ? 0 : -1;
   arrow.setAttribute("aria-label", "Expand");
-  const name = el("span", "name", entry.name);
+  const name = el("span", "name", entry.label || entry.name);
   name.title = entry.path.replace(/^plc\/app\//, "").replace("/sym", "");
   row.append(arrow, name);
   li.append(row);
@@ -214,7 +262,7 @@ function buildNode(entry) {
     li.append(el("div", "sub-hint", "No variables published - add a Symbol configuration in PLC Engineering"));
   } else {
     if (entry.error) state[entry.path] = { error: entry.error };
-    else state[entry.path] = { type: entry.type, value: entry.value, writable: entry.writable };
+    else state[entry.path] = entryState(entry);
     const cell = makeCell(entry.path);
     const pin = el("button", "icon pin", "+");
     pin.dataset.path = entry.path;

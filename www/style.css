@@ -155,3 +155,4 @@ body.writeon .val.w.isbool { outline: none; cursor: default; }
 .wrow .val { flex: 0 1 50%; }
 .val.editing .txt { display: none; }
 .val.editing { padding: 0; flex-basis: 46%; }
+.val select { width: 100%; height: 26px; font-family: var(--mono); }
