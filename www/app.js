@@ -616,13 +616,15 @@ $("index-refresh").onclick = refreshIndex;
 
 let suggestOn = lsGet("pde.suggest", true) !== false;
 let sugItems = [];
-let sugActive = -1;
+let sugActive = -1;          // the highlighted item, -1 = none
+let sugTyped = null;         // what was typed before the arrow keys started filling the box (Esc restores it)
 let sugId = 0;
 let sugTimer = null;
 $("suggest-on").checked = suggestOn;
 
 function hideSuggest() {
   sugId++;
+  sugTyped = null;
   sugItems = [];
   sugActive = -1;
   $("suggest").hidden = true;
@@ -635,7 +637,7 @@ function renderSuggest() {
     const li = el("li", "sug" + (i === sugActive ? " active" : ""));
     li.append(el("span", "mark " + (it.folder ? "folder" : "leaf"), it.folder ? "▸" : "•"), el("span", "", it.insert));
     li.title = it.folder ? "Folder" : "Variable";
-    li.onmousedown = (e) => { e.preventDefault(); acceptSuggest(i); };
+    li.onmousedown = (e) => { e.preventDefault(); finishSuggest(i, false); };
     ul.append(li);
   });
   ul.hidden = !sugItems.length;
@@ -649,23 +651,42 @@ async function showSuggest() {
     const r = await api("GET", "/suggest?q=" + enc(text));
     if (id !== sugId) return;
     sugItems = r.suggestions;
-    sugActive = sugItems.length ? 0 : -1;
+    sugActive = -1;                          // nothing highlighted until an arrow key moves there
+    sugTyped = null;
     renderSuggest();
   } catch (e) {
     hideSuggest();
   }
 }
 
-function acceptSuggest(i) {
+// replaces the last path part of the box with a suggestion (never adds a slash)
+function fillLast(text) {
+  const f = $("filter");
+  f.value = f.value.slice(0, f.value.lastIndexOf("/") + 1) + text;
+  $("filter-clear").hidden = !f.value;
+}
+
+// The final selection of item i: it fills the box, the list closes and the tree updates at once.
+// With slash=true a FOLDER also gets "/" and the list continues with its children; a leaf has no
+// children, so it is selected like Enter (no slash).
+function finishSuggest(i, slash) {
   const it = sugItems[i];
   if (!it) return;
-  const f = $("filter");
-  f.value = f.value.slice(0, f.value.lastIndexOf("/") + 1) + it.insert + (it.folder ? "/" : "");
-  $("filter-clear").hidden = false;
+  fillLast(it.insert);
+  const next = slash && it.folder;
+  if (next) $("filter").value += "/";
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(runSearch, 300);
-  if (it.folder) showSuggest(); else hideSuggest();       // a folder continues with its children
-  f.focus();
+  runSearch();
+  if (next) showSuggest(); else hideSuggest();
+  $("filter").focus();
+}
+
+// Up/Down only preview: the box shows the highlighted item, the list and the tree stay as they are
+function moveSuggest(step) {
+  if (sugTyped === null) sugTyped = $("filter").value;
+  sugActive = sugActive < 0 ? (step > 0 ? 0 : sugItems.length - 1) : (sugActive + step + sugItems.length) % sugItems.length;
+  fillLast(sugItems[sugActive].insert);
+  renderSuggest();
 }
 
 $("suggest-on").onchange = (e) => {
@@ -675,6 +696,8 @@ $("suggest-on").onchange = (e) => {
 };
 
 $("filter").oninput = () => {
+  sugTyped = null;                             // typing continues from the filled text: the highlight resets
+  sugActive = -1;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(runSearch, 300);
   clearTimeout(sugTimer);
@@ -682,16 +705,25 @@ $("filter").oninput = () => {
 };
 
 $("filter").onkeydown = (e) => {
-  const open = !$("suggest").hidden;
+  const open = !$("suggest").hidden && sugItems.length > 0;
   if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
     e.preventDefault();
-    sugActive = (sugActive + (e.key === "ArrowDown" ? 1 : -1) + sugItems.length) % sugItems.length;
-    renderSuggest();
-  } else if (open && (e.key === "Enter" || e.key === "Tab") && sugActive >= 0) {
+    moveSuggest(e.key === "ArrowDown" ? 1 : -1);
+  } else if (e.key === "Enter") {
     e.preventDefault();
-    acceptSuggest(sugActive);
+    if (open && sugActive >= 0) finishSuggest(sugActive, false);
+    else { hideSuggest(); clearTimeout(searchTimer); runSearch(); }          // the typed text is the selection
+  } else if (open && e.key === "/" && sugActive >= 0) {
+    e.preventDefault();
+    finishSuggest(sugActive, true);
+  } else if (open && e.key === "Tab") {
+    e.preventDefault();
+    finishSuggest(sugActive >= 0 ? sugActive : 0, true);                  // like "/" (a leaf: like Enter)
   } else if (e.key === "Escape") {
-    if (open) hideSuggest(); else clearSearch();
+    if (open) {
+      if (sugTyped !== null) { $("filter").value = sugTyped; $("filter-clear").hidden = !sugTyped; }
+      hideSuggest();
+    } else clearSearch();
   }
 };
 

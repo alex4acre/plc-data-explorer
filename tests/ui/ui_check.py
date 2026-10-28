@@ -236,33 +236,102 @@ try:
     def set_filter_raw(text):
         js(f"var f = document.getElementById('filter'); f.value = {json.dumps(text)}; f.dispatchEvent(new Event('input'))")
 
+    def fval():
+        return js("return document.getElementById('filter').value")
+
+    def info():
+        return js("return document.getElementById('filter-info').textContent")
+
+    def active_sug():
+        return js("var a = document.querySelector('#suggest .sug.active'); return a ? a.textContent : null")
+
+    def list_hidden():
+        return js("return document.getElementById('suggest').hidden")
+
+    def fresh(text, n):
+        """Type text and wait for its n suggestions."""
+        set_filter_raw(text)
+        return until(f"document.querySelectorAll('#suggest .sug').length === {n}")
+
     check(js("return document.getElementById('suggest-on').checked") is True, "Suggestions are on by default")
-    set_filter_raw("g1")
-    check(until("document.querySelectorAll('#suggest .sug').length === 2"), "typing shows suggestions")
-    check(sugs() == "▸G1,▸PRG_G1_Pick", "prefix matches first, folders marked")
-    shot("suggest")
+    check(fresh("g1", 2) and sugs() == "▸G1,▸PRG_G1_Pick", "typing shows suggestions, prefix matches first, folders marked")
+    check(active_sug() is None, "nothing is highlighted at first")
+    check(until("document.getElementById('filter-info').textContent === '2 matches'", 10), "the filtered tree follows the typed text")
+
+    # 1. Down/Up preview in the box without a slash; the list and the tree stay as they are
     key("ArrowDown")
-    check(js("return document.querySelector('#suggest .sug.active').textContent") == "▸PRG_G1_Pick", "arrow keys move the selection")
+    check(fval() == "G1" and active_sug() == "▸G1", "arrow down fills the box with the first item, no slash")
+    key("ArrowDown")
+    check(fval() == "PRG_G1_Pick" and active_sug() == "▸PRG_G1_Pick", "arrow down again moves on")
+    time.sleep(0.8)
+    check(sugs() == "▸G1,▸PRG_G1_Pick" and info() == "2 matches", "the list is not re-queried and the tree is not updated while arrowing")
+    shot("suggest-preview")
     key("ArrowUp")
+    check(fval() == "G1", "arrow up goes back")
+
+    # 5. Esc restores the typed text, a second Esc clears
+    key("Escape")
+    check(fval() == "g1" and list_hidden() is True, "Esc closes the list and restores the text typed before arrowing")
+    check(js("return document.getElementById('tree').hidden") is True, "the first Esc leaves the filter on")
+    key("Escape")
+    check(fval() == "" and js("return document.getElementById('tree').hidden") is False, "a second Esc clears the filter")
+
+    # 2. Enter is the final selection: no slash even for a folder, tree updated at once
+    check(fresh("g1", 2), "suggestions again")
+    time.sleep(0.6)
+    key("ArrowDown")
+    key("ArrowDown")
     key("Enter")
-    check(js("return document.getElementById('filter').value") == "G1/", "Enter accepts a folder and appends a slash")
-    check(until("document.querySelectorAll('#suggest .sug').length > 3"), "after the slash the children are suggested")
-    check("GantrySettings" in sugs() and "rSpeed" not in sugs(), "only the direct children")
+    check(fval() == "PRG_G1_Pick" and list_hidden() is True, "Enter keeps the filled text, adds no slash and closes the list")
+    check(until("document.getElementById('filter-info').textContent === '1 match'", 0.25), "the tree is updated right away (no debounce)")
+    check(js(f"return !!document.querySelector('#ftree .row.match[data-path=\"{A}PRG_G1_Pick\"]')"), "the selected folder is the match")
+    key("Enter")
+    check(fval() == "PRG_G1_Pick" and list_hidden() is True, "Enter without a highlight uses the typed text")
+
+    # 3. "/" on a highlighted folder: fill, add the slash, update the tree, children without a highlight
+    check(fresh("g1", 2), "suggestions again")
+    time.sleep(0.6)
+    key("ArrowDown")
+    key("ArrowDown")
+    key("/")
+    check(fval() == "PRG_G1_Pick/", "'/' on a highlighted folder fills it and appends a slash")
+    check(until("document.getElementById('filter-info').textContent === '1 match'", 0.25), "and updates the tree at once")
+    check(until("document.querySelectorAll('#suggest .sug').length === 2") and sugs() == "\u2022bBusy,\u2022rPos", "the next level is suggested")
+    check(active_sug() is None, "with nothing highlighted")
+    # a leaf with "/": the same as Enter, no slash
+    check(fresh("g1/gantrysettings/rsp", 1), "one variable suggested")
+    key("ArrowDown")
+    key("/")
+    check(fval() == "g1/gantrysettings/rSpeed" and list_hidden() is True, "'/' on a highlighted leaf selects it like Enter (no slash)")
+    # '/' with nothing highlighted is an ordinary character
+    check(fresh("g1", 2), "suggestions again")
+    check(js("return document.getElementById('filter').dispatchEvent(new KeyboardEvent('keydown', {key: '/', cancelable: true}))") is True,
+          "'/' without a highlight is not intercepted")
+
+    # 4. Typing after arrowing continues from the filled text
+    key("ArrowDown")
+    check(fval() == "G1", "preview before typing on")
     set_filter_raw("G1/gan")
-    check(until("document.querySelectorAll('#suggest .sug').length === 1") and sugs() == "▸GantrySettings", "typing narrows the children")
+    check(until("document.querySelectorAll('#suggest .sug').length === 1") and sugs() == "▸GantrySettings" and active_sug() is None,
+          "typing resets the highlight and narrows the suggestions from the filled text")
+    key("Escape")
+    check(fval() == "G1/gan" and list_hidden() is True, "Esc after typing keeps what was typed")
+    key("Escape")
+
+    # 6. Tab: like '/' for a folder, like Enter for a leaf
+    check(fresh("g1", 2), "suggestions again")
     key("Tab")
-    check(js("return document.getElementById('filter').value") == "G1/GantrySettings/", "Tab accepts too")
-    check(until("document.querySelectorAll('#suggest .sug').length === 6"), "next level suggested")
-    set_filter_raw("G1/GantrySettings/rsp")
-    check(until("document.querySelectorAll('#suggest .sug').length === 1") and sugs() == "•rSpeed", "a variable is marked as a leaf")
-    key("Enter")
-    check(js("return document.getElementById('filter').value") == "G1/GantrySettings/rSpeed", "accepting a variable adds no slash")
-    check(until("document.getElementById('suggest').hidden"), "the list closes after a variable")
-    check(until("document.getElementById('filter-info').textContent === '1 match'", 10), "the filtered tree follows")
-    set_filter_raw("alimits/")
-    check(until("document.querySelectorAll('#suggest .sug').length === 4") and sugs() == "•[0],•[1],•[2],•[3]", "array elements are suggested as [n]")
+    check(fval() == "G1/" and until("document.querySelectorAll('#suggest .sug').length > 3"), "Tab on a folder (first item when none is highlighted) continues with its children")
+    check(fresh("g1/gantrysettings/rsp", 1), "one variable suggested")
+    key("ArrowDown")
+    key("Tab")
+    check(fval() == "g1/gantrysettings/rSpeed" and list_hidden() is True, "Tab on a leaf selects it, no slash")
+
+    # 7. a mouse click selects like Enter (no slash)
+    check(fresh("alimits/", 4) and sugs() == "\u2022[0],\u2022[1],\u2022[2],\u2022[3]", "array elements are suggested as [n]")
     js("document.querySelectorAll('#suggest .sug')[2].dispatchEvent(new MouseEvent('mousedown', {bubbles: true}))")
-    check(js("return document.getElementById('filter').value") == "alimits/[2]", "a mouse click accepts")
+    check(fval() == "alimits/[2]" and list_hidden() is True, "a mouse click selects without a slash")
+    check(until("document.getElementById('filter-info').textContent === '1 match'", 3), "and the tree shows the element")
     js("document.getElementById('suggest-on').click()")
     set_filter_raw("g1/")
     time.sleep(0.8)

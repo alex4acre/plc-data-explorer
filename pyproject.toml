@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "plc-data-explorer"
-version = "1.1.1"
+version = "1.1.2"
 description = "Browse, watch and write PLC application variables on the Data Layer"
 requires-python = ">=3.10"
 dependencies = [
