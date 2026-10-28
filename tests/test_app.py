@@ -11,8 +11,163 @@ import urllib.error
 import urllib.request
 
 import app.web
+from unittest import mock
+
+from app import explorer
+from app.bus import BusError
 from app.core import ConfigError, Core
+from app.explorer import Explorer, WriteError, convert
 from app.fake import FakeBus
+
+
+S = "plc/app/Application/sym/"
+API = "/plc-explorer/api/v1/"
+
+
+class ConvertTest(unittest.TestCase):
+
+    def test_ints_are_range_checked(self):
+        self.assertEqual(convert("int8", "-128"), -128)
+        self.assertEqual(convert("uint8", 255.0), 255)
+        self.assertEqual(convert("uint16", "0x10"), 16)
+        for type_name, bad in (("int8", 128), ("uint8", -1), ("int16", "40000"), ("uint32", 2**32), ("int64", 2**63)):
+            with self.assertRaises(WriteError, msg=f"{type_name} {bad}"):
+                convert(type_name, bad)
+        for bad in ("abc", "1.5", True, ""):
+            with self.assertRaises(WriteError):
+                convert("int32", bad)
+
+    def test_floats(self):
+        self.assertEqual(convert("float64", "1,5"), 1.5)
+        self.assertEqual(convert("float32", 3), 3.0)
+        for type_name, bad in (("float64", "x"), ("float64", "nan"), ("float32", 1e39), ("float64", True)):
+            with self.assertRaises(WriteError):
+                convert(type_name, bad)
+
+    def test_bool_string_array(self):
+        self.assertIs(convert("bool8", "TRUE"), True)
+        self.assertIs(convert("bool8", 0), False)
+        with self.assertRaises(WriteError):
+            convert("bool8", "maybe")
+        self.assertEqual(convert("string", 12), "12")
+        self.assertEqual(convert("array_int16", "[1, 2, 3]"), [1, 2, 3])
+        with self.assertRaises(WriteError):
+            convert("array_int8", [1, 300])
+        with self.assertRaises(WriteError):
+            convert("array_int8", "1, 2")
+        with self.assertRaises(WriteError):
+            convert("flatbuffers", {})
+
+
+class ExplorerTest(unittest.TestCase):
+
+    def setUp(self):
+        self.bus = FakeBus()
+        self.ex = Explorer(self.bus)
+
+    def names(self, path):
+        return [c["name"] for c in self.ex.children(path)]
+
+    def test_apps_and_missing_sym(self):
+        apps = {a["name"]: a for a in self.ex.apps("tok")}
+        self.assertEqual(sorted(apps), ["Application", "Legacy"])
+        self.assertTrue(apps["Application"]["hasSym"])
+        self.assertEqual(apps["Application"]["path"], S.rstrip("/"))
+        self.assertFalse(apps["Legacy"]["hasSym"])
+        self.assertEqual(self.bus.tokens[-1], "tok")
+
+    def test_browse_is_lazy_and_nested(self):
+        self.assertEqual(self.names(S.rstrip("/")), ["Diagnostics", "GVL", "PLC_PRG"])
+        self.assertNotIn(("browse", S + "GVL/stConfig"), self.bus.calls)
+        gvl = {c["name"]: c for c in self.ex.children(S + "GVL")}
+        self.assertTrue(gvl["stConfig"]["expandable"])
+        self.assertEqual(gvl["stConfig"]["count"], 3)
+        self.assertEqual(gvl["aAxes"]["count"], 3)
+        self.assertEqual(self.names(S + "GVL/aAxes"), ["[0]", "[1]", "[2]"])
+        self.assertEqual(self.names(S + "GVL/stConfig/stLimits"), ["bEnabled", "rMax", "rMin"])
+        leaf = gvl["rSetpoint"]
+        self.assertEqual((leaf["type"], leaf["value"], leaf["writable"]), ("float64", 100.0, True))
+        self.assertFalse(gvl["nVersion"]["writable"])
+
+    def test_natural_order(self):
+        names = self.names(S + "Diagnostics")
+        self.assertEqual(names[:3], ["nTemp00", "nTemp01", "nTemp02"])
+        self.bus.nodes[S + "Diagnostics/nTemp2"] = self.bus.nodes[S + "Diagnostics/nTemp00"]
+        self.assertLess(self.names(S + "Diagnostics").index("nTemp2"), self.names(S + "Diagnostics").index("nTemp10"))
+
+    def test_only_plc_app_is_reachable(self):
+        for bad in ("framework/metrics", "plc/admin", "plc/app/../admin", ""):
+            with self.assertRaises(WriteError):
+                self.ex.children(bad)
+        with self.assertRaises(WriteError):
+            self.ex.values(["plc/admin/state"])
+
+    def test_values_are_one_batch_with_types(self):
+        paths = [S + "PLC_PRG/bRun", S + "PLC_PRG/aSamples", S + "PLC_PRG/nSmall", S + "PLC_PRG/nope"]
+        self.bus.tokens.clear()
+        out = self.ex.values(paths, "t1")
+        self.assertEqual(len(self.bus.tokens), 1)
+        self.assertEqual([(v.get("type"), v.get("value")) for v in out[:3]],
+                         [("bool8", True), ("array_int32", [10, 20, 30, 40, 50]), ("int8", -5)])
+        self.assertIn("DL_INVALID_ADDRESS", out[3]["error"])
+
+    def test_live_values_change(self):
+        a = self.ex.values([S + "PLC_PRG/rSine"])[0]["value"]
+        self.bus.nodes[S + "PLC_PRG/rSine"].fn = lambda: a + 1
+        self.assertEqual(self.ex.values([S + "PLC_PRG/rSine"])[0]["value"], a + 1)
+
+    def test_write_converts_to_the_nodes_type(self):
+        r = self.ex.write(S + "PLC_PRG/nShort", "42")
+        self.assertEqual((r["type"], r["value"]), ("int16", 42))
+        self.assertEqual(self.ex.write(S + "PLC_PRG/rTemp", "3,5")["value"], 3.5)
+        self.assertIs(self.ex.write(S + "PLC_PRG/bAlarm", True)["value"], True)
+        self.assertEqual(self.ex.write(S + "PLC_PRG/aSamples", "[1,2,3,4,5]")["value"], [1, 2, 3, 4, 5])
+        self.assertEqual(self.ex.write(S + "PLC_PRG/sMessage", "Hi")["value"], "Hi")
+
+    def test_write_range_and_bad_input_do_not_reach_the_bus(self):
+        for path, bad in (("PLC_PRG/nSmall", 200), ("PLC_PRG/nByte", -1), ("PLC_PRG/nShort", "abc"),
+                          ("PLC_PRG/bRun", "maybe")):
+            with self.assertRaises(WriteError):
+                self.ex.write(S + path, bad)
+        self.assertFalse([c for c in self.bus.calls if c[0] == "write"])
+        self.assertEqual(self.bus.nodes[S + "PLC_PRG/nSmall"].value, -5)
+
+    def test_read_only_is_rejected(self):
+        with self.assertRaises(WriteError) as cm:
+            self.ex.write(S + "GVL/nVersion", 8)
+        self.assertEqual((cm.exception.code, cm.exception.status), ("READ_ONLY", 403))
+        self.assertFalse([c for c in self.bus.calls if c[0] == "write"])
+
+    def test_permission_denied_comes_through(self):
+        with self.assertRaises(BusError) as cm:
+            self.ex.write(S + "GVL/bEmergencyStop", True)
+        self.assertEqual(cm.exception.code, "DL_PERMISSION_DENIED")
+
+    def test_search(self):
+        r = self.ex.search("TEMP")
+        paths = [x["path"] for x in r["results"]]
+        self.assertIn(S + "PLC_PRG/rTemp", paths)
+        self.assertIn(S + "Diagnostics/nTemp29", paths)
+        self.assertEqual(len(paths), 31)
+        r = self.ex.search("rmax")
+        self.assertEqual([x["path"] for x in r["results"]], [S + "GVL/stConfig/stLimits/rMax"])
+        self.assertTrue(r["results"][0]["leaf"])
+        self.assertEqual(self.ex.search("stconfig")["results"][0]["leaf"], False)
+        self.assertEqual(self.ex.search("zzz")["results"], [])
+        self.assertEqual(self.ex.search("  ")["results"], [])
+        self.assertEqual(self.ex.search("[1]")["results"][0]["path"], S + "GVL/aAxes/[1]")
+
+    def test_search_is_cached_and_limited(self):
+        self.ex.search("a")
+        self.bus.calls.clear()
+        self.ex.search("b")
+        self.assertEqual(self.bus.calls, [("browse", "plc/app")])      # only the application list, the rest is cached
+        with mock.patch.object(explorer, "SEARCH_TTL_S", 0):
+            self.ex.search("b")
+        self.assertGreater(len(self.bus.calls), 50)
+        with mock.patch.object(explorer, "SEARCH_MAX_NODES", 10):
+            ex = Explorer(FakeBus())
+            self.assertTrue(ex.search("a")["truncated"])
 
 
 class CoreTest(unittest.TestCase):
@@ -27,25 +182,28 @@ class CoreTest(unittest.TestCase):
         self.dir.cleanup()
 
     def test_defaults_without_a_file(self):
-        self.assertEqual(self.core.config["setpoint"], 0.0)
+        self.assertEqual(self.core.config["watch"], [])
 
-    def test_update_saves_atomically(self):
-        self.core.update_config({"setpoint": 2})
+    def test_watch_list_is_saved_atomically_and_survives_a_restart(self):
+        self.core.update_config({"watch": [S + "GVL/rSetpoint", S + "PLC_PRG/bRun", S + "GVL/rSetpoint"]})
         with open(self.path) as f:
-            self.assertEqual(json.load(f)["setpoint"], 2.0)
+            self.assertEqual(json.load(f)["watch"], [S + "GVL/rSetpoint", S + "PLC_PRG/bRun"])
         self.assertFalse(os.path.exists(self.path + ".tmp"))
+        again = Core(self.path, FakeBus(), log=lambda m: None)
+        self.assertEqual(again.config["watch"], [S + "GVL/rSetpoint", S + "PLC_PRG/bRun"])
 
     def test_bad_values_are_refused(self):
-        for bad in ({"setpoint": "x"}, {"setpoint": True}, {"cycle_s": 0}, {"other": 1}):
+        for bad in ({"watch": "x"}, {"watch": [1]}, {"watch": ["framework/x"]}, {"watch": ["plc/app/../x"]},
+                    {"other": 1}, {"watch": ["plc/app/A/sym/x"] * 1 + [f"plc/app/A/sym/{i}" for i in range(250)]}):
             with self.assertRaises(ConfigError):
                 self.core.update_config(bad)
 
     def test_file_replaced_from_outside_is_reloaded(self):
-        self.core.update_config({"setpoint": 1})
+        self.core.update_config({"watch": [S + "GVL/rSetpoint"]})
         with open(self.path, "w") as f:
-            json.dump({"setpoint": 7.5, "note": "from a backup"}, f)
+            json.dump({"watch": [S + "PLC_PRG/bRun"]}, f)
         self.assertTrue(self.core.reload_if_changed())
-        self.assertEqual(self.core.config["setpoint"], 7.5)
+        self.assertEqual(self.core.config["watch"], [S + "PLC_PRG/bRun"])
         self.assertFalse(self.core.reload_if_changed())
 
 
@@ -86,33 +244,58 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.call("GET", "/plc-explorer/../app/web.py")[0], 404)
 
     def test_config_round_trip(self):
-        self.assertEqual(self.call("PATCH", "/plc-explorer/api/v1/config", {"setpoint": 3.5}), (200, app.web.core.config))
-        self.assertEqual(self.call("GET", "/plc-explorer/api/v1/config")[1]["setpoint"], 3.5)
-        status, body = self.call("PATCH", "/plc-explorer/api/v1/config", {"setpoint": "high"})
+        self.assertEqual(self.call("PATCH", API + "config", {"watch": [S + "GVL/rSetpoint"]}), (200, app.web.core.config))
+        self.assertEqual(self.call("GET", API + "config")[1]["watch"], [S + "GVL/rSetpoint"])
+        status, body = self.call("PATCH", API + "config", {"watch": ["x"]})
         self.assertEqual(status, 400)
-        self.assertIn("setpoint", body["error"])
+        self.assertIn("plc/app", body["error"])
 
-    def test_node_read_write(self):
-        self.assertEqual(self.call("GET", "/plc-explorer/api/v1/node?path=demo/flag"), (200, {"path": "demo/flag", "value": False}))
-        self.assertEqual(self.call("PUT", "/plc-explorer/api/v1/node?path=demo/flag", {"value": True})[1]["value"], True)
-        self.assertEqual(self.call("GET", "/plc-explorer/api/v1/node?path=no/such")[0], 502)
+    def test_apps_and_children(self):
+        apps = self.call("GET", API + "apps")[1]["apps"]
+        self.assertEqual([(a["name"], a["hasSym"]) for a in apps], [("Application", True), ("Legacy", False)])
+        status, body = self.call("GET", API + "children?path=" + S + "GVL")
+        self.assertEqual(status, 200)
+        self.assertIn("rSetpoint", [c["name"] for c in body["children"]])
+        self.assertEqual(self.call("GET", API + "children?path=framework")[0], 403)
+
+    def test_values_batch_and_write(self):
+        status, body = self.call("POST", API + "values", {"paths": [S + "GVL/rSetpoint", S + "PLC_PRG/bRun"]})
+        self.assertEqual([v["value"] for v in body["values"]], [100.0, True])
+        status, body = self.call("PUT", API + "node?path=" + S + "GVL/rSetpoint", {"value": "12.5"})
+        self.assertEqual((status, body["value"]), (200, 12.5))
+        status, body = self.call("PUT", API + "node?path=" + S + "PLC_PRG/nSmall", {"value": 500})
+        self.assertEqual(status, 400)
+        self.assertIn("int8", body["error"])
+        self.assertEqual(self.call("PUT", API + "node?path=" + S + "GVL/nVersion", {"value": 1})[1]["code"], "READ_ONLY")
+        status, body = self.call("PUT", API + "node?path=" + S + "GVL/bEmergencyStop", {"value": True})
+        self.assertEqual((status, body["code"]), (403, "DL_PERMISSION_DENIED"))
+        self.assertEqual(self.call("PUT", API + "node?path=plc/app/Application/sym/nope", {"value": 1})[0], 502)
+
+    def test_token_is_passed_to_the_data_layer(self):
+        req = urllib.request.Request(self.base + API + "apps", headers={"Authorization": "Bearer abc.def"})
+        self.opener.open(req, timeout=5).read()
+        self.assertEqual(app.web.core.bus.tokens[-1], "abc.def")
+
+    def test_search_route(self):
+        r = self.call("GET", API + "search?q=setpoint")[1]
+        self.assertEqual([x["path"] for x in r["results"]], [S + "GVL/rSetpoint"])
 
     def test_unknown_route_and_method(self):
-        self.assertEqual(self.call("GET", "/plc-explorer/api/v1/nothing")[0], 404)
-        self.assertEqual(self.call("DELETE", "/plc-explorer/api/v1/state")[0], 405)
+        self.assertEqual(self.call("GET", API + "nothing")[0], 404)
+        self.assertEqual(self.call("DELETE", API + "state")[0], 405)
 
     def test_unread_body_does_not_break_the_next_request(self):
         """The ctrlX proxy reuses connections: a body the handler ignored must be drained."""
         import http.client
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=5)
-        conn.request("POST", "/plc-explorer/api/v1/admin/cfg/save", body=b"{}", headers={"Content-Type": "application/json"})
+        conn.request("POST", API + "admin/cfg/save", body=b"{}", headers={"Content-Type": "application/json"})
         r = conn.getresponse()
         r.read()
         self.assertEqual(r.status, 204)
-        conn.request("GET", "/plc-explorer/api/v1/state")
+        conn.request("GET", API + "state")
         r = conn.getresponse()
         self.assertEqual(r.status, 200)
-        self.assertIn("counter", json.loads(r.read()))
+        self.assertIn("connected", json.loads(r.read()))
         conn.close()
 
 

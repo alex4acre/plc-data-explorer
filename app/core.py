@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: MIT
 
-"""The app's state: the configuration (config.json in the active configuration) and a cyclic worker.
+"""The app's state: the configuration (config.json in the active configuration) holding the watch list.
 
-Replace the example (a counter and a setpoint) with the app's own logic; keep the file handling:
 - config.json is written atomically (config.json.tmp, then rename; *.tmp is an appPrivateFile in the manifest,
   so it never ends up in a saved configuration);
 - a file replaced from outside (Manage app data, loading a configuration or a backup) is picked up by
@@ -12,9 +11,11 @@ Replace the example (a counter and a setpoint) with the app's own logic; keep th
 import json
 import os
 import threading
-import time
 
-DEFAULTS = {"setpoint": 0.0, "cycle_s": 1.0, "note": ""}
+from app.explorer import PLC_ROOT, Explorer
+
+MAX_WATCH = 200
+DEFAULTS = {"watch": []}
 
 
 class ConfigError(ValueError):
@@ -28,30 +29,28 @@ def validate(cfg: dict) -> dict:
         if key not in DEFAULTS:
             raise ConfigError(f"unknown setting {key!r}")
         out[key] = value
-    if isinstance(out["setpoint"], bool) or not isinstance(out["setpoint"], (int, float)):
-        raise ConfigError('"setpoint" must be a number')
-    out["setpoint"] = float(out["setpoint"])
-    if isinstance(out["cycle_s"], bool) or not isinstance(out["cycle_s"], (int, float)) or not 0.05 <= out["cycle_s"] <= 60:
-        raise ConfigError('"cycle_s" must be a number from 0.05 to 60')
-    if not isinstance(out["note"], str):
-        raise ConfigError('"note" must be text')
+    watch = out["watch"]
+    if not isinstance(watch, list) or not all(isinstance(p, str) for p in watch):
+        raise ConfigError('"watch" must be a list of Data Layer addresses')
+    if len(watch) > MAX_WATCH:
+        raise ConfigError(f'"watch" holds at most {MAX_WATCH} variables')
+    for p in watch:
+        if not p.startswith(PLC_ROOT + "/") or ".." in p.split("/"):
+            raise ConfigError(f"{p!r} is not below {PLC_ROOT}/")
+    out["watch"] = list(dict.fromkeys(watch))          # no duplicates, order kept
     return out
 
 
 class Core:
 
-    def __init__(self, config_path: str, bus, registry_factory=None, log=print):
+    def __init__(self, config_path: str, bus, log=print):
         self.config_path = config_path
         self.bus = bus
         self.log = log
         self.lock = threading.RLock()
         self.config = self._load()
         self.file_id = self._file_id()
-        self.counter = 0
-        self.started = time.time()
-        self.registry = registry_factory(self) if registry_factory else None
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="worker", daemon=True)
+        self.explorer = Explorer(bus)
 
     # --- configuration file ------------------------------------------------------------------------
 
@@ -98,29 +97,11 @@ class Core:
             self._save()
             return dict(self.config)
 
-    def set_setpoint(self, value: float) -> float:
-        return self.update_config({"setpoint": value})["setpoint"]
-
     def state(self) -> dict:
-        with self.lock:
-            return {"counter": self.counter, "setpoint": self.config["setpoint"],
-                    "uptime_s": round(time.time() - self.started, 1), "connected": self.bus.is_connected()}
-
-    # --- worker ------------------------------------------------------------------------------------
+        return {"connected": self.bus.is_connected()}
 
     def start(self):
-        if self.registry is not None:
-            self.registry.register_all()
-        self._thread.start()
-
-    def _run(self):
-        while not self._stop.wait(self.config["cycle_s"]):
-            with self.lock:
-                self.counter += 1
+        pass
 
     def stop(self):
-        self._stop.set()
-        if self._thread.is_alive():
-            self._thread.join(5)
-        if self.registry is not None:
-            self.registry.clear()
+        pass

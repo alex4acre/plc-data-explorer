@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from app.bus import BusError
 from app.core import ConfigError
+from app.explorer import WriteError
 
 BASE = "/plc-explorer"
 API = BASE + "/api/v1"
@@ -30,9 +31,11 @@ ROUTES = [
     ("GET", r"/state", "get_state"),
     ("GET", r"/config", "get_config"),
     ("PATCH", r"/config", "patch_config"),
-    ("GET", r"/browse", "browse"),
-    ("GET", r"/node", "read_node"),
+    ("GET", r"/apps", "get_apps"),
+    ("GET", r"/children", "get_children"),
+    ("POST", r"/values", "post_values"),
     ("PUT", r"/node", "write_node"),
+    ("GET", r"/search", "get_search"),
     ("POST", r"/admin/cfg/load", "cfg_load"),
     ("POST", r"/admin/cfg/save", "cfg_save"),
 ]
@@ -90,10 +93,12 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
             self.send_json(e.status, {"error": str(e)})
         except KeyError as e:
             self.send_json(404, {"error": str(e.args[0]) if e.args else "Not found"})
+        except WriteError as e:
+            self.send_json(e.status, {"error": str(e), "code": e.code})
+        except BusError as e:
+            self.send_json(403 if e.code == "DL_PERMISSION_DENIED" else 502, {"error": str(e), "code": e.code})
         except (ConfigError, ValueError) as e:
             self.send_json(400, {"error": str(e)})
-        except BusError as e:
-            self.send_json(502, {"error": str(e)})
         except Exception as e:
             traceback.print_exc()
             self.send_json(500, {"error": str(e)})
@@ -162,25 +167,34 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
     def patch_config(self):
         self.send_json(200, core.update_config(self.read_json()))
 
-    # --- Data Layer access (an example of using the client bus) ---------------------------------
+    # --- Data Layer access, with the caller's token so ctrlX permissions apply -----------------
 
-    def browse(self):
-        path = self.q("path")
-        self.send_json(200, {"path": path, "children": core.bus.browse(path)})
+    def token(self) -> str:
+        auth = self.headers.get("Authorization") or ""
+        return auth[7:].strip() if auth.lower().startswith("bearer ") else ""
 
-    def read_node(self):
+    def get_apps(self):
+        self.send_json(200, {"apps": core.explorer.apps(self.token())})
+
+    def get_children(self):
         path = self.q("path")
-        if not path:
-            raise HttpError(400, "path is missing")
-        self.send_json(200, {"path": path, "value": core.bus.read(path)})
+        self.send_json(200, {"path": path, "children": core.explorer.children(path, self.token())})
+
+    def post_values(self):
+        paths = self.read_json().get("paths")
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            raise HttpError(400, '{"paths": [...]} is needed')
+        self.send_json(200, {"values": core.explorer.values(paths, self.token())})
 
     def write_node(self):
         path = self.q("path")
         d = self.read_json()
         if not path or "value" not in d:
             raise HttpError(400, 'path and {"value": ...} are needed')
-        core.bus.write(path, d["value"])
-        self.send_json(200, {"path": path, "value": core.bus.read(path)})
+        self.send_json(200, core.explorer.write(path, d["value"], self.token()))
+
+    def get_search(self):
+        self.send_json(200, core.explorer.search(self.q("q"), self.token()))
 
     # --- active configuration (ctrlX calls these when a configuration is loaded or saved) ---------
 

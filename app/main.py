@@ -3,7 +3,7 @@
 """PLC Explorer: Browse, watch and write PLC application variables on the Data Layer
 
 In the snap: UI at https://<ctrlx>/plc-explorer, configuration in the app data of the active
-configuration (plc-explorer/config.json), Data Layer nodes under plc-explorer/...
+configuration (plc-explorer/config.json).
 
 Development with a simulated ctrlX:  PLC_EXPLORER_FAKE=1 python3 -m app.main
                                      -> http://127.0.0.1:12736/plc-explorer/?token=dev
@@ -49,11 +49,11 @@ def config_path() -> str:
 
 
 def start_datalayer():
-    """(system, provider, bus) - the client bus and the provider share one Data Layer system."""
+    """(system, bus) - the app only reads and writes PLC variables as a client, it publishes no nodes."""
     if not IN_SNAP and os.environ.get("PLC_EXPLORER_FAKE"):
         from app.fake import FakeBus
         log("Using a simulated ctrlX (development mode)")
-        return None, None, FakeBus()
+        return None, FakeBus()
     # outside the snap, e.g. "tcp://boschrexroth:boschrexroth@192.168.1.1?sslport=443" (needs Ubuntu 24.04)
     connection = "ipc://" if IN_SNAP else os.environ.get("DATALAYER_CONNECTION")
     if not connection:
@@ -62,15 +62,7 @@ def start_datalayer():
     from app.bus import DatalayerBus
     system = ctrlxdatalayer.system.System("")
     system.start(False)
-    bus = DatalayerBus(system, connection)
-    while not __close_app:
-        provider = system.factory().create_provider(connection)
-        if provider.start() == ctrlxdatalayer.variant.Result.OK:
-            return system, provider, bus
-        provider.close()
-        log("Starting the Data Layer provider failed, retrying in 5 s")
-        time.sleep(5)
-    return system, None, bus
+    return system, DatalayerBus(system, connection)
 
 
 def start_webserver():
@@ -99,14 +91,10 @@ def main():
     path = config_path()
     if __close_app:
         return
-    system, provider, bus = start_datalayer()
+    system, bus = start_datalayer()
     if __close_app:
         return
-    registry_factory = None
-    if provider is not None:
-        from app.provider import NodeRegistry
-        registry_factory = lambda core: NodeRegistry(provider, core, log=log)   # noqa: E731
-    core = Core(path, bus, registry_factory=registry_factory, log=log)
+    core = Core(path, bus, log=log)
     core.start()
     log(f"Configuration: {path}")
     app.web.core = core
@@ -123,9 +111,6 @@ def main():
     server.shutdown()
     server.server_close()
     core.stop()
-    if provider is not None:
-        provider.stop()
-        provider.close()
     if hasattr(bus, "close"):
         bus.close()
     if system is not None:

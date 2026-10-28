@@ -9,40 +9,27 @@
 <body>
   <header>
     <h1>PLC Explorer</h1>
+    <input id="filter" type="search" placeholder="Find variable by name" autocomplete="off" spellcheck="false">
+    <label class="switch" title="Allow changing values. Off again after every reload.">
+      <input id="write-enable" type="checkbox">
+      <span class="track"></span>
+      <span class="switch-text">Write enabled</span>
+    </label>
     <span id="conn" class="chip">...</span>
   </header>
   <div id="banner" class="banner" hidden></div>
 
   <main>
-    <section class="card">
-      <h2>State</h2>
-      <dl class="grid">
-        <dt>Counter</dt><dd id="counter">-</dd>
-        <dt>Uptime</dt><dd id="uptime">-</dd>
-      </dl>
+    <section class="card" id="tree-card">
+      <div id="results" hidden></div>
+      <div id="tree"></div>
     </section>
 
-    <section class="card">
-      <h2>Setpoint</h2>
-      <p class="hint">Also writable as the Data Layer node <code>plc-explorer/setpoint</code>.</p>
-      <div class="row">
-        <input id="setpoint" type="number" step="any">
-        <button id="save" class="primary">Save</button>
-      </div>
-    </section>
-
-    <section class="card">
-      <h2>Data Layer node</h2>
-      <div class="row">
-        <input id="path" type="text" placeholder="e.g. framework/metrics/system/cpu-utilisation-percent">
-        <button id="read">Read</button>
-      </div>
-      <div class="row">
-        <input id="value" type="text" placeholder="value as JSON, e.g. true, 1.5, &quot;text&quot;, [1,2]">
-        <button id="write">Write</button>
-      </div>
-      <pre id="result"></pre>
-    </section>
+    <aside class="card" id="watch-card">
+      <h2>Watch list</h2>
+      <div id="watch"></div>
+      <p id="watch-empty" class="hint">Pin variables with the + button to watch and edit them here.</p>
+    </aside>
   </main>
   <script src="app.js"></script>
 </body>

@@ -9,12 +9,17 @@ from dicts in the same JSON form (converted with the node's create type).
 DatalayerBus is the real client; app.fake.FakeBus simulates a ctrlX for development and tests.
 """
 
+import contextlib
 import json
 import threading
 
 
 class BusError(Exception):
-    pass
+    """A Data Layer call failed; code is the result name, e.g. DL_PERMISSION_DENIED."""
+
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(message)
+        self.code = code
 
 
 class DatalayerBus:
@@ -40,7 +45,15 @@ class DatalayerBus:
 
     def _check(self, result, what):
         if result != self._Result.OK:
-            raise BusError(f"{what}: {result.name}")
+            raise BusError(f"{what}: {result.name}", result.name if result.name.startswith("DL_") else "DL_" + result.name)
+
+    @contextlib.contextmanager
+    def session(self, token: str = ""):
+        """Calls inside run with the logged-in user's token, so ctrlX permissions apply to them (one at a time)."""
+        with self.lock:
+            if token:
+                self.client.set_auth_token(token)
+            yield
 
     # --- basic operations ---------------------------------------------------------------------------
 
@@ -77,6 +90,14 @@ class DatalayerBus:
             with v:
                 self._check(result, f"read {address}")
                 return self._to_python(address, v)
+
+    def read_typed(self, address: str):
+        """(type name as the Variant type in lower case, e.g. "int16", "array_int32", "flatbuffers"; value)."""
+        with self.lock:
+            result, v = self.client.read_sync(address)
+            with v:
+                self._check(result, f"read {address}")
+                return v.get_type().name.lower(), self._to_python(address, v)
 
     def write(self, address: str, value):
         """Writes in the node's current type (read first, as the ctrlX samples do)."""

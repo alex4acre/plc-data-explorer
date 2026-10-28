@@ -4,6 +4,7 @@
 "use strict";
 
 const API = "api/v1";
+const POLL_MS = 500;
 const TOKEN = (() => {
   const t = new URLSearchParams(location.search).get("token");
   try {
@@ -15,6 +16,14 @@ const TOKEN = (() => {
 })();
 
 const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const enc = encodeURIComponent;
+
+const state = {};          // variable path -> {type, value, writable} or {error}
+const cells = new Set();   // every value cell on the page: {path, el, err, editing}
+const nodes = new Map();   // tree node path -> <li>
+let watch = [];            // pinned variable paths (kept in config.json)
+let writeOn = false;       // the header switch; deliberately not persisted
 
 async function api(method, path, body) {
   const opts = { method, headers: { Authorization: "Bearer " + TOKEN } };
@@ -30,69 +39,403 @@ async function api(method, path, body) {
   return data;
 }
 
-function banner(text, ok) {
+function banner(text) {
   const b = $("banner");
   b.textContent = text || "";
-  b.className = "banner" + (ok ? " ok" : "");
   b.hidden = !text;
 }
 
-async function poll() {
-  try {
-    const s = await api("GET", "/state");
-    $("counter").textContent = s.counter;
-    $("uptime").textContent = s.uptime_s + " s";
-    $("conn").textContent = s.connected ? "Data Layer connected" : "Data Layer offline";
-    $("conn").className = "chip " + (s.connected ? "ok" : "bad");
-  } catch (e) {
-    $("conn").textContent = "App not reachable";
-    $("conn").className = "chip bad";
-  }
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
 }
 
-async function loadConfig() {
-  const c = await api("GET", "/config");
-  $("setpoint").value = c.setpoint;
+// --- values -----------------------------------------------------------------------------------------
+
+function fmtItem(type, v) {
+  if (type === "float32") return String(Number(Number(v).toPrecision(7)));
+  if (type === "string") return JSON.stringify(v);
+  return String(v);
 }
 
-$("save").onclick = async () => {
-  try {
-    const c = await api("PATCH", "/config", { setpoint: Number($("setpoint").value) });
-    $("setpoint").value = c.setpoint;
-    banner("Saved", true);
-  } catch (e) {
-    banner(e.message);
+function fmt(s) {
+  if (!s || s.value === undefined || s.value === null) return "-";
+  if (s.type.startsWith("array_")) {
+    const t = s.type.slice(6);
+    const text = "[" + s.value.map((v) => fmtItem(t, v)).join(", ") + "]";
+    return text.length > 80 ? text.slice(0, 79) + "…" : text;
   }
-};
+  if (typeof s.value === "object") return JSON.stringify(s.value);
+  return fmtItem(s.type, s.value);
+}
 
-$("read").onclick = async () => {
-  try {
-    const r = await api("GET", "/node?path=" + encodeURIComponent($("path").value.trim()));
-    $("result").textContent = JSON.stringify(r.value, null, 2);
-    banner("");
-  } catch (e) {
-    $("result").textContent = "";
-    banner(e.message);
-  }
-};
+function editText(s) {
+  if (s.type === "string") return s.value;
+  if (typeof s.value === "object") return JSON.stringify(s.value);
+  return fmtItem(s.type, s.value);
+}
 
-$("write").onclick = async () => {
-  let value;
-  try {
-    value = JSON.parse($("value").value);
-  } catch (e) {
-    banner("The value must be JSON: true, 1.5, \"text\", [1, 2]");
+function makeCell(path) {
+  const box = el("span", "val");
+  box.dataset.path = path;
+  const txt = el("span", "txt", "…");
+  const sw = el("label", "switch");
+  const cb = el("input");
+  cb.type = "checkbox";
+  sw.append(cb, el("span", "track"));
+  box.append(txt, sw);
+  const cell = { path, el: box, txt, cb, err: el("div", "err"), editing: false };
+  cell.err.hidden = true;
+  cb.onchange = () => writeValue(cell, cb.checked);
+  box.onclick = (e) => { if (e.target === box || e.target === txt) startEdit(cell); };
+  cells.add(cell);
+  renderCell(cell, false);
+  return cell;
+}
+
+function renderCell(cell, flash) {
+  const s = state[cell.path];
+  const box = cell.el;
+  box.classList.toggle("bad", !!(s && s.error));
+  if (!s) { cell.txt.textContent = "…"; return; }
+  if (s.error) {
+    cell.txt.textContent = "unreadable";
+    box.title = s.error;
+    box.classList.remove("w", "isbool");
     return;
   }
+  box.classList.toggle("w", !!s.writable);
+  box.classList.toggle("ro", !s.writable);
+  box.classList.toggle("isbool", s.type === "bool8");
+  const text = fmt(s);
+  const changed = cell.txt.textContent !== text;
+  cell.txt.textContent = text;
+  cell.cb.checked = s.value === true;
+  box.title = s.type + (s.writable ? "" : " (read-only)") + (text.length > 40 ? "\n" + text : "");
+  if (changed && flash) {
+    box.classList.add("flash");
+    setTimeout(() => box.classList.remove("flash"), 400);
+  }
+}
+
+function showErr(cell, msg) {
+  cell.err.textContent = msg;
+  cell.err.hidden = !msg;
+}
+
+function setState(path, entry) {
+  const old = state[path];
+  state[path] = entry.error ? { error: entry.error } : { type: entry.type, value: entry.value, writable: entry.writable };
+  for (const c of cells) {
+    if (c.path !== path) continue;
+    if (!c.el.isConnected) { cells.delete(c); continue; }
+    if (!c.editing) renderCell(c, !!old);
+  }
+}
+
+// --- writing ----------------------------------------------------------------------------------------
+
+function startEdit(cell) {
+  const s = state[cell.path];
+  if (!writeOn || !s || s.error || !s.writable || s.type === "bool8" || cell.editing) return;
+  cell.editing = true;
+  const input = el("input");
+  input.type = "text";
+  input.value = editText(s);
+  input.spellcheck = false;
+  cell.el.classList.add("editing");
+  cell.el.append(input);
+  input.focus();
+  input.select();
+  const done = () => {
+    cell.editing = false;
+    input.remove();
+    cell.el.classList.remove("editing");
+    renderCell(cell, false);
+  };
+  input.onkeydown = async (e) => {
+    if (e.key === "Escape") { showErr(cell, ""); done(); }
+    if (e.key === "Enter") { if (await writeValue(cell, input.value)) done(); }
+  };
+  input.onblur = () => { if (cell.editing && !input.busy) { showErr(cell, ""); done(); } };
+}
+
+async function writeValue(cell, value) {
   try {
-    const r = await api("PUT", "/node?path=" + encodeURIComponent($("path").value.trim()), { value });
-    $("result").textContent = JSON.stringify(r.value, null, 2);
-    banner("Written", true);
+    const r = await api("PUT", "/node?path=" + enc(cell.path), { value });
+    showErr(cell, "");
+    setState(cell.path, r);
+    return true;
   } catch (e) {
-    banner(e.message);
+    showErr(cell, e.message);
+    renderCell(cell, false);          // puts a toggle back to the real value
+    return false;
+  }
+}
+
+$("write-enable").onchange = (e) => {
+  writeOn = e.target.checked;
+  document.body.classList.toggle("writeon", writeOn);
+  if (!writeOn) {
+    for (const c of cells) { if (c.editing) c.el.querySelector("input[type=text]").blur(); showErr(c, ""); }
   }
 };
 
-loadConfig().catch((e) => banner(e.message));
-poll();
-setInterval(poll, 1000);
+// --- tree -------------------------------------------------------------------------------------------
+
+function relName(path) {
+  const m = path.match(/^plc\/app\/([^/]+)\/sym(?:\/(.*))?$/);
+  return m ? m[1] + (m[2] ? "/" + m[2] : "") : path;
+}
+
+function buildNode(entry) {
+  const li = el("li", "node");
+  const row = el("div", "row" + (entry.app ? " app" : ""));
+  row.dataset.path = entry.path;
+  li.row = row;
+  const arrow = el("button", "arrow" + (entry.expandable ? "" : " leaf"));
+  arrow.append(el("span", "tri", "▶"));
+  arrow.tabIndex = entry.expandable ? 0 : -1;
+  arrow.setAttribute("aria-label", "Expand");
+  const name = el("span", "name", entry.name);
+  name.title = entry.path.replace(/^plc\/app\//, "").replace("/sym", "");
+  row.append(arrow, name);
+  li.append(row);
+  nodes.set(entry.path, li);
+  if (entry.expandable) {
+    if (entry.count !== undefined) name.append(el("span", "count", "(" + entry.count + ")"));
+    const toggle = () => toggleNode(li, entry.path);
+    arrow.onclick = toggle;
+    name.onclick = toggle;
+    name.style.cursor = "pointer";
+  } else if (entry.app) {
+    li.append(el("div", "sub-hint", "No variables published - add a Symbol configuration in PLC Engineering"));
+  } else {
+    if (entry.error) state[entry.path] = { error: entry.error };
+    else state[entry.path] = { type: entry.type, value: entry.value, writable: entry.writable };
+    const cell = makeCell(entry.path);
+    const pin = el("button", "icon pin", "+");
+    pin.dataset.path = entry.path;
+    pin.onclick = () => togglePin(entry.path);
+    row.append(cell.el, pin, cell.err);
+    refreshPin(pin);
+  }
+  return li;
+}
+
+async function expandNode(li, path) {
+  if (!li.loaded) {
+    const loading = el("div", "loading", "Loading…");
+    li.append(loading);
+    try {
+      const r = await api("GET", "/children?path=" + enc(path));
+      const ul = el("ul");
+      for (const c of r.children) ul.append(buildNode(c));
+      li.ul = ul;
+      li.loaded = true;
+      li.append(ul);
+    } catch (e) {
+      li.row.querySelector(".arrow").classList.remove("open");
+      showNodeError(li, e.message);
+      return;
+    } finally {
+      loading.remove();
+    }
+  }
+  li.row.querySelector(".arrow").classList.add("open");
+  li.ul.hidden = false;
+}
+
+function showNodeError(li, msg) {
+  let e = li.querySelector(":scope > .err");
+  if (!e) { e = el("div", "err"); li.append(e); }
+  e.textContent = "Could not load: " + msg;
+}
+
+async function toggleNode(li, path) {
+  const arrow = li.row.querySelector(".arrow");
+  if (li.loaded && arrow.classList.contains("open")) {
+    arrow.classList.remove("open");
+    li.ul.hidden = true;
+  } else {
+    await expandNode(li, path);
+  }
+}
+
+async function loadTree() {
+  const tree = $("tree");
+  try {
+    const r = await api("GET", "/apps");
+    const ul = el("ul", "tree");
+    if (!r.apps.length) {
+      tree.append(el("p", "hint", "No PLC application found under plc/app."));
+      return;
+    }
+    for (const a of r.apps) {
+      ul.append(buildNode({ name: a.name, path: a.path, expandable: a.hasSym, count: a.count, app: true }));
+    }
+    tree.append(ul);
+    for (const a of r.apps) if (a.hasSym) await expandNode(nodes.get(a.path), a.path);
+  } catch (e) {
+    tree.append(el("p", "hint", "Could not read the PLC applications: " + e.message));
+  }
+}
+
+async function reveal(path) {
+  const m = path.match(/^(plc\/app\/[^/]+\/sym)(?:\/(.*))?$/);
+  if (!m) return;
+  let cur = m[1];
+  const parts = m[2] ? m[2].split("/") : [];
+  for (const part of parts) {
+    const li = nodes.get(cur);
+    if (!li) return;
+    await expandNode(li, cur);
+    cur += "/" + part;
+  }
+  const li = nodes.get(cur);
+  if (!li) return;
+  li.row.scrollIntoView({ block: "center" });
+  li.row.classList.add("hit");
+  setTimeout(() => li.row.classList.remove("hit"), 2500);
+}
+
+// --- watch list -------------------------------------------------------------------------------------
+
+function refreshPin(pin) {
+  const on = watch.includes(pin.dataset.path);
+  pin.textContent = on ? "★" : "+";
+  pin.classList.toggle("on", on);
+  pin.title = on ? "Remove from the watch list" : "Add to the watch list";
+}
+
+async function saveWatch() {
+  try {
+    await api("PATCH", "/config", { watch });
+  } catch (e) {
+    banner("Could not save the watch list: " + e.message);
+  }
+}
+
+function togglePin(path) {
+  watch = watch.includes(path) ? watch.filter((p) => p !== path) : [...watch, path];
+  renderWatch();
+  saveWatch();
+}
+
+function renderWatch() {
+  const box = $("watch");
+  box.replaceChildren();
+  for (const p of watch) {
+    const row = el("div", "wrow");
+    row.dataset.path = p;
+    const name = el("span", "name", p.split("/").pop());
+    name.append(el("small", "", relName(p)));
+    name.title = "Show in the tree";
+    name.onclick = () => reveal(p);
+    const cell = makeCell(p);
+    const rm = el("button", "icon", "×");
+    rm.title = "Remove from the watch list";
+    rm.onclick = () => togglePin(p);
+    row.append(name, cell.el, rm, cell.err);
+    box.append(row);
+  }
+  $("watch-empty").hidden = watch.length > 0;
+  document.querySelectorAll(".pin").forEach(refreshPin);
+}
+
+// --- search -----------------------------------------------------------------------------------------
+
+let searchId = 0;
+let searchTimer = null;
+
+function clearSearch() {
+  $("filter").value = "";
+  searchId++;
+  $("results").hidden = true;
+  $("tree").hidden = false;
+}
+
+async function runSearch() {
+  const q = $("filter").value.trim();
+  const id = ++searchId;
+  const box = $("results");
+  if (!q) { clearSearch(); return; }
+  $("tree").hidden = true;
+  box.hidden = false;
+  box.replaceChildren(el("p", "hint", "Searching…"));
+  try {
+    const r = await api("GET", "/search?q=" + enc(q));
+    if (id !== searchId) return;
+    box.replaceChildren();
+    if (!r.results.length) box.append(el("p", "hint", "No variable matches '" + q + "'."));
+    for (const hit of r.results) {
+      const row = el("div", "result");
+      const a = el("a");
+      a.href = "#";
+      const rel = relName(hit.path);
+      const cut = rel.length - hit.name.length;
+      a.append(rel.slice(0, cut), el("b", "", hit.name));
+      a.title = hit.path;
+      a.onclick = (e) => { e.preventDefault(); clearSearch(); reveal(hit.path); };
+      row.append(a);
+      if (hit.leaf) {
+        const pin = el("button", "icon pin");
+        pin.dataset.path = hit.path;
+        pin.onclick = () => togglePin(hit.path);
+        refreshPin(pin);
+        row.append(pin);
+      }
+      box.append(row);
+    }
+    if (r.truncated) box.append(el("p", "hint", "More matches exist - type more of the name."));
+  } catch (e) {
+    if (id === searchId) box.replaceChildren(el("p", "hint", "Search failed: " + e.message));
+  }
+}
+
+$("filter").oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 300); };
+$("filter").onkeydown = (e) => { if (e.key === "Escape") clearSearch(); };
+
+// --- live values ------------------------------------------------------------------------------------
+
+function setConn(ok) {
+  $("conn").textContent = ok ? "Data Layer connected" : "No connection";
+  $("conn").className = "chip " + (ok ? "ok" : "bad");
+}
+
+async function pollLoop() {
+  for (;;) {
+    if (!document.hidden) {
+      try {
+        const paths = new Set();
+        for (const c of cells) {
+          if (!c.el.isConnected) cells.delete(c);
+          else if (c.el.offsetParent !== null) paths.add(c.path);     // visible = in an expanded node
+        }
+        if (paths.size) {
+          const r = await api("POST", "/values", { paths: [...paths].slice(0, 500) });
+          for (const v of r.values) setState(v.path, v);
+        }
+        setConn(true);
+      } catch (e) {
+        setConn(false);
+      }
+    }
+    await sleep(POLL_MS);
+  }
+}
+
+async function start() {
+  try {
+    watch = (await api("GET", "/config")).watch || [];
+  } catch (e) {
+    banner(e.message);
+  }
+  renderWatch();
+  await loadTree();
+  pollLoop();
+}
+
+start();
