@@ -133,7 +133,7 @@ ul.tree ul { padding-left: 18px; border-left: 1px dotted var(--line); margin-lef
 .val.bad { color: var(--bad); }
 body.writeon .val.w { cursor: text; outline: 1px dashed var(--line); }
 body.writeon .val.w:hover { outline-color: var(--accent); background: #fff; }
-.val.w .switch { display: none; }
+.val .switch { display: none; }
 body.writeon .val.w.isbool .switch { display: inline-flex; }
 body.writeon .val.w.isbool .txt { display: none; }
 body.writeon .val.w.isbool { outline: none; cursor: default; }

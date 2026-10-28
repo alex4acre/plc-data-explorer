@@ -62,22 +62,144 @@ def shot(name):
             f.write(base64.b64decode(call("GET", S + "/screenshot")))
 
 
+A = "plc/app/Application/sym/"
+
+
+def api(method, path, body=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}/plc-explorer/api/v1/" + path, method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer dev"})
+    with opener.open(req, timeout=5) as r:
+        return json.loads(r.read())
+
+
+def val(path, scope="#tree"):
+    """JS expression for the value cell of a variable."""
+    return f"document.querySelector('{scope} .val[data-path=\"{A}{path}\"]')"
+
+
+def text(path, scope="#tree"):
+    return js(f"var e = {val(path, scope)}; return e ? e.querySelector('.txt').textContent : null")
+
+
+def expand(path):
+    js(f"document.querySelector('.row[data-path=\"{A}{path}\"] .arrow').click()")
+
+
+def edit(path, value, scope="#tree"):
+    """Click a value, type into the inline field and press Enter."""
+    js(f"{val(path, scope)}.click()")
+    if not until(f"{val(path, scope)}.querySelector('input[type=text]')", 3):
+        return False
+    js(f"var i = {val(path, scope)}.querySelector('input[type=text]'); i.value = {json.dumps(value)};"
+       "i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'}))")
+    return True
+
+
+def err_of(path, scope="#tree"):
+    return js(f"var e = {val(path, scope)}.parentElement.querySelector('.err'); return e && !e.hidden ? e.textContent : ''")
+
+
 try:
     call("POST", S + "/url", {"url": URL})
-    check(until("document.getElementById('counter').textContent !== '-'"), "state is shown")
-    check(until("document.getElementById('conn').classList.contains('ok')"), "connection chip is green")
-    js("document.getElementById('setpoint').value = '12.5'; document.getElementById('save').click();")
-    check(until("document.getElementById('banner').textContent === 'Saved'"), "setpoint saved")
-    with opener.open(f"http://127.0.0.1:{PORT}/plc-explorer/api/v1/config", timeout=5) as r:
-        check(json.loads(r.read())["setpoint"] == 12.5, "the backend has the new setpoint")
-    js("document.getElementById('path').value = 'demo/flag'; document.getElementById('read').click();")
-    check(until("document.getElementById('result').textContent.trim() === 'false'"), "Data Layer read")
-    js("document.getElementById('value').value = 'true'; document.getElementById('write').click();")
-    check(until("document.getElementById('result').textContent.trim() === 'true'"), "Data Layer write")
-    js("document.getElementById('path').value = 'no/such/node'; document.getElementById('read').click();")
-    check(until("!document.getElementById('banner').hidden && "
-                "document.getElementById('banner').textContent.includes('INVALID_ADDRESS')"), "error shown in the banner")
-    shot("main")
+    check(until("document.querySelector('.row.app')"), "applications are listed")
+    check(until(f"document.querySelector('.row[data-path=\"{A}PLC_PRG\"]')"), "first application is expanded to its POUs")
+    check(js("return [...document.querySelectorAll('.row.app > .name')].map(e => e.firstChild.textContent).join()") == "Application,Legacy",
+          "root labels are the application names (no sym level)")
+    check("Symbol configuration" in js("return document.getElementById('tree').textContent"), "hint for an application without sym")
+    check(js("return document.querySelectorAll('.val').length") == 0, "children are loaded lazily (no variables yet)")
+
+    expand("PLC_PRG")
+    check(until(val("PLC_PRG/nCounter")), "expanding loads the variables")
+    first = text("PLC_PRG/nCounter")
+    check(until(f"{val('PLC_PRG/nCounter')}.querySelector('.txt').textContent !== {json.dumps(first)}", 5), "live value changes (counter)")
+    check("uint16" in js(f"return {val('PLC_PRG/nCounter')}.title"), "type shown as a tooltip")
+    check(text("PLC_PRG/sMessage") == '"Ready"' and text("PLC_PRG/aSamples") == "[10, 20, 30, 40, 50]", "string and array formats")
+    shot("tree")
+
+    # writing is off by default
+    check(js("return document.getElementById('write-enable').checked") is False, "Write enabled is off by default")
+    js(f"{val('PLC_PRG/sMessage')}.click()")
+    time.sleep(0.4)
+    check(js(f"return !{val('PLC_PRG/sMessage')}.querySelector('input[type=text]')"), "no edit field while writing is off")
+
+    js("document.getElementById('write-enable').click()")
+    check(edit("PLC_PRG/sMessage", "Hello"), "edit field opens with writing on")
+    check(until(f"{val('PLC_PRG/sMessage')}.querySelector('.txt').textContent === '\"Hello\"'"), "Enter writes the string")
+    check(api("POST", "values", {"paths": [A + "PLC_PRG/sMessage"]})["values"][0]["value"] == "Hello", "the backend has it")
+
+    js(f"{val('PLC_PRG/nShort')}.click()")
+    js(f"var i = {val('PLC_PRG/nShort')}.querySelector('input[type=text]'); i.value = '5'; i.dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape'}}))")
+    check(text("PLC_PRG/nShort") == "1200" and js(f"return !{val('PLC_PRG/nShort')}.querySelector('input[type=text]')"), "Esc cancels")
+
+    edit("PLC_PRG/nSmall", "500")
+    check(until(f"({val('PLC_PRG/nSmall')}.parentElement.querySelector('.err') || {{}}).textContent && true") and "int8" in err_of("PLC_PRG/nSmall"),
+          "out-of-range value shows an inline error")
+    js(f"{val('PLC_PRG/nSmall')}.querySelector('input[type=text]').dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape'}}))")
+    edit("PLC_PRG/rTemp", "abc")
+    check(until(f"({val('PLC_PRG/rTemp')}.parentElement.querySelector('.err').textContent).includes('not a number')"), "bad input shows an inline error")
+    js(f"{val('PLC_PRG/rTemp')}.querySelector('input[type=text]').dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape'}}))")
+    check(edit("PLC_PRG/rTemp", "3.25") and until(f"{val('PLC_PRG/rTemp')}.querySelector('.txt').textContent === '3.25'"), "float write")
+
+    js(f"{val('PLC_PRG/nCounter')}.click()")
+    time.sleep(0.4)
+    check(js(f"return !{val('PLC_PRG/nCounter')}.querySelector('input[type=text]')"), "read-only variable has no edit field")
+
+    # boolean toggle
+    check(js(f"return getComputedStyle({val('PLC_PRG/bRun')}.querySelector('.switch')).display") != "none", "boolean shows a toggle switch")
+    js(f"{val('PLC_PRG/bRun')}.querySelector('input').click()")
+    check(until(f"{val('PLC_PRG/bRun')}.querySelector('.txt').textContent === 'false'"), "toggle writes false")
+    check(api("POST", "values", {"paths": [A + "PLC_PRG/bRun"]})["values"][0]["value"] is False, "the backend has false")
+
+    # permission denied
+    js("document.querySelector('.row[data-path=\"" + A + "GVL\"] .arrow').click()")
+    check(until(val("GVL/bEmergencyStop")), "GVL loaded")
+    js(f"{val('GVL/bEmergencyStop')}.querySelector('input').click()")
+    check(until(f"{val('GVL/bEmergencyStop')}.parentElement.querySelector('.err').textContent.includes('PERMISSION_DENIED')"),
+          "DL_PERMISSION_DENIED shown inline")
+    expand("GVL/stConfig")
+    check(until(val("GVL/stConfig/nId")), "nested struct expands")
+    shot("write")
+
+    # filter
+    js("var f = document.getElementById('filter'); f.value = 'rmax'; f.dispatchEvent(new Event('input'))")
+    check(until("document.querySelectorAll('#results .result').length === 1"), "filter finds the variable by name")
+    check(js("return document.getElementById('tree').hidden") is True, "results replace the tree")
+    shot("filter")
+    js("document.querySelector('#results .result a').click()")
+    check(until(f"document.querySelector('.row.hit[data-path=\"{A}GVL/stConfig/stLimits/rMax\"]')"), "clicking a result reveals it in the tree")
+    check(js("return document.getElementById('filter').value") == "", "filter is cleared")
+    js("var f = document.getElementById('filter'); f.value = 'temp'; f.dispatchEvent(new Event('input'))")
+    check(until("document.querySelectorAll('#results .result').length >= 31"), "case-insensitive substring search")
+    js("document.getElementById('filter').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+
+    # watch list
+    js(f"document.querySelector('.row[data-path=\"{A}GVL/rSetpoint\"] .pin').click()")
+    check(until(f"document.querySelector('#watch .wrow')"), "pinned variable appears in the watch list")
+    js(f"document.querySelector('.row[data-path=\"{A}PLC_PRG/rSine\"] .pin').click()")
+    check(until("document.querySelectorAll('#watch .wrow').length === 2"), "second pin")
+    sine = text("PLC_PRG/rSine", "#watch")
+    check(until(f"document.querySelector('#watch .val[data-path=\"{A}PLC_PRG/rSine\"] .txt').textContent !== {json.dumps(sine)}", 5), "watch values are live")
+    check(edit("GVL/rSetpoint", "77", "#watch") and until(f"{val('GVL/rSetpoint', '#watch')}.querySelector('.txt').textContent === '77'"),
+          "watch list value is editable")
+    check(api("GET", "config")["watch"] == [A + "GVL/rSetpoint", A + "PLC_PRG/rSine"], "watch list saved in the configuration")
+    shot("watch")
+
+    # reload: write switch is off again, watch list stays
+    call("POST", S + "/url", {"url": URL})
+    check(until("document.querySelectorAll('#watch .wrow').length === 2"), "watch list is back after a reload")
+    check(js("return document.getElementById('write-enable').checked") is False, "write switch is off after a reload")
+    js(f"document.querySelector('#watch .wrow .icon').click()")
+    check(until("document.querySelectorAll('#watch .wrow').length === 1"), "watch entry removed")
+    check(api("GET", "config")["watch"] == [A + "PLC_PRG/rSine"], "removal saved")
+
+    # narrow screen
+    call("POST", S + "/window/rect", {"width": 420, "height": 800})
+    time.sleep(0.5)
+    check(js("return document.documentElement.scrollWidth <= window.innerWidth + 1"), "no horizontal scroll on a narrow screen")
+    check(js("var w = document.getElementById('watch-card').getBoundingClientRect(), t = document.getElementById('tree-card').getBoundingClientRect(); return w.top >= t.bottom - 1"),
+          "watch list moves below the tree")
+    shot("narrow")
 finally:
     call("DELETE", S)
 
