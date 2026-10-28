@@ -1,5 +1,7 @@
 # PLC Data Explorer
 
+(History: versions 1.0.x were called `plc-explorer` / "PLC Explorer"; 1.1.0 is a new app, `plc-data-explorer`, with its own app data folder - nothing is migrated, remove the old app.)
+
 Browse, watch and write PLC application variables on the Data Layer
 
 A ctrlX CORE app (snap, core24, Python 3.12 in the snap). Generated from the ctrlx-app-starter template.
@@ -13,8 +15,10 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap). Generated from the ctr
 - Tree: one root per PLC application under `plc/app` (the `sym` level is hidden), then POUs/GVLs, variables, struct members, array elements. Nodes are browsed when expanded. An application without symbols shows "No variables published - add a Symbol configuration in PLC Engineering".
 - Values of visible variables refresh every 0.5 s in ONE batched request (`POST /values`); changed values flash. The data type is the tooltip of a value.
 - Writing: switch "Write enabled" (off after every reload). Click a value, Enter writes, Esc cancels; booleans are a toggle. The text is converted to the node's own type (bool, int8..uint64 with range check, float32/64, string, arrays as a JSON list); read-only variables (metadata) get no edit field. Errors (bad input, read-only, DL_PERMISSION_DENIED, other Data Layer errors) show under the variable.
-- Filter: a path, parts separated by `/` (`G1/Gantry`): each part is a case-insensitive substring of a node name, the parts match consecutive levels, array elements also as `[0]`; an exact application name may come first. The result is the normal tree pruned to the matches (ancestors shown, matched nodes marked and opened one level, deeper folders open on click); up to 200 matches. The backend walks the tree breadth first (depth 12, 5000 nodes, 20 s per application) and caches the walk for 30 s.
-- Watch list: `+` pins a variable, `x` removes it; saved in config.json.
+- Filter: a path, parts separated by `/` (`G1/Gantry`): each part is a case-insensitive substring of a node name, the parts match consecutive levels, array elements also as `[0]`; an exact application name may come first. The result is the normal tree pruned to the matches (ancestors shown, matched nodes marked and opened one level, deeper folders open on click); up to 200 matches. The index walk is limited to depth 14, 20000 nodes and 120 s.
+- Watch list: `+` pins a variable or a folder (POU, struct, FB instance, array), `x` removes it; saved in config.json as `{"path": ..., "type": "leaf"|"folder"}` (older plain-address entries are variables). A pinned folder is a collapsible group (open/closed state kept in the browser) that browses like the tree; closed groups are not polled.
+- Search index: the path filter and its suggestions run on an in-memory index of every node below `plc/app/<App>/sym`, built in the background at start-up, on every page load and with the Refresh button (a walk already running is reused; the finished index replaces the old one at once; no periodic rebuild). It is built with a second Data Layer client of the app itself (no user token; in the snap the local ipc connection) and holds names only. Values and writes always use the user's token. Until the first index exists a search says "Indexing...".
+- Suggestions (switch next to the filter, on by default, remembered in the browser): while typing, a drop-down offers completions for the last path part (children of the nodes matched before the `/`; node names from anywhere for the first part). Up/Down, Enter or Tab accept (a folder adds `/`), Esc closes.
 
 ## The real PLC tree (probed read-only on a CORE X3)
 
@@ -30,7 +34,8 @@ Still unverified on a device (the fake and `dl_check` follow the above):
 - Writing an enum with `write_json_sync` (a local provider can't mimic the PLC's flatbuffers type; covered by unit tests with the fake only).
 - 64-bit values above 2^53 lose precision in the browser (JSON numbers).
 - The search cache is shared by all users (names only).
-- Search: breadth first, depth 12, 5000 nodes, 20 s per application; with 1686 variables the fake needs about 1.2 s.
+- Index walk: breadth first, depth 14, 20000 nodes, 120 s; with 1686 variables the fake needs about 1 s and a search takes milliseconds.
+- The app's own Data Layer client builds the index without a user token: over the snap's ipc connection this should see the whole tree, but if that client has fewer rights than a logged-in user the index would miss nodes (not verified on a device).
 
 ## Layout
 
@@ -39,6 +44,7 @@ Still unverified on a device (the fake and `dl_check` follow the above):
 | `app/main.py` | start-up: config path, Data Layer (or the fake), web server (unix socket in the snap, TCP in development) |
 | `app/core.py` | configuration file (the watch list) |
 | `app/explorer.py` | PLC tree browsing, batched reads, typed write conversion, search |
+| `app/index.py` | the symbol index: background walk, path matching, suggestions |
 | `app/bus.py` | Data Layer client: browse/metadata/read/write with plain Python values and a per-call user token (flatbuffers as JSON) |
 | `app/fake.py` | simulated PLC with two applications, same interface, for development and tests |
 | `app/web.py` | REST routes and static files |

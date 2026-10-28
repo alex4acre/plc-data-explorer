@@ -23,7 +23,7 @@ const state = {};          // variable path -> {type, value, writable} or {error
 const cells = new Set();   // every value cell on the page: {path, el, err, editing}
 const treeNodes = new Map();     // normal tree: node path -> <li>
 let filterNodes = new Map();     // the filtered tree (same paths, its own <li>s)
-let watch = [];            // pinned variable paths (kept in config.json)
+let watch = [];            // pinned entries {path, type: "leaf"|"folder"} (kept in config.json)
 let writeOn = false;       // the header switch; deliberately not persisted
 
 async function api(method, path, body) {
@@ -38,6 +38,20 @@ async function api(method, path, body) {
   try { data = text ? JSON.parse(text) : null; } catch (e) { data = { error: text }; }
   if (!r.ok) throw new Error((data && data.error) || r.status + " " + r.statusText);
   return data;
+}
+
+// browser-side conveniences (the open/closed state of watch groups, the Suggestions switch); never essential
+function lsGet(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : JSON.parse(v);
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function lsSet(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* private window: not remembered */ }
 }
 
 function banner(text) {
@@ -271,6 +285,20 @@ function buildNode(entry, map) {
   const name = el("span", "name", entry.label || entry.name);
   name.title = entry.path.replace(/^plc\/app\//, "").replace("/sym", "");
   row.append(arrow, name);
+  if (entry.watchRoot) {                      // header of a pinned folder in the watch list
+    name.append(el("small", "", relName(entry.path)));
+    const rm = el("button", "icon", "×");
+    rm.title = "Remove from the watch list";
+    rm.onclick = () => togglePin(entry.path, true);
+    row.append(rm);
+    li.onToggle = (open) => { const m = lsGet("pde.watchOpen", {}); m[entry.path] = open; lsSet("pde.watchOpen", m); };
+  } else if (entry.expandable && !entry.app) {
+    const pin = el("button", "icon pin", "+");
+    pin.dataset.path = entry.path;
+    pin.onclick = () => togglePin(entry.path, true);
+    row.append(pin);
+    refreshPin(pin);
+  }
   li.append(row);
   li.map = map;
   map.set(entry.path, li);
@@ -288,7 +316,7 @@ function buildNode(entry, map) {
     const cell = makeCell(entry.path);
     const pin = el("button", "icon pin", "+");
     pin.dataset.path = entry.path;
-    pin.onclick = () => togglePin(entry.path);
+    pin.onclick = () => togglePin(entry.path, false);
     row.append(cell.el, pin, cell.err);
     refreshPin(pin);
   }
@@ -332,6 +360,7 @@ async function toggleNode(li, path) {
   } else {
     await expandNode(li, path);
   }
+  if (li.onToggle) li.onToggle(arrow.classList.contains("open"));
 }
 
 async function loadTree() {
@@ -373,8 +402,12 @@ async function reveal(path) {
 
 // --- watch list -------------------------------------------------------------------------------------
 
+function isPinned(path) {
+  return watch.some((w) => w.path === path);
+}
+
 function refreshPin(pin) {
-  const on = watch.includes(pin.dataset.path);
+  const on = isPinned(pin.dataset.path);
   pin.textContent = on ? "★" : "+";
   pin.classList.toggle("on", on);
   pin.title = on ? "Remove from the watch list" : "Add to the watch list";
@@ -388,28 +421,46 @@ async function saveWatch() {
   }
 }
 
-function togglePin(path) {
-  watch = watch.includes(path) ? watch.filter((p) => p !== path) : [...watch, path];
+function togglePin(path, folder) {
+  watch = isPinned(path) ? watch.filter((w) => w.path !== path) : [...watch, { path, type: folder ? "folder" : "leaf" }];
   renderWatch();
   saveWatch();
 }
 
+const watchEls = new Map();      // pinned path -> its element, so a change doesn't rebuild the open groups
+
+function makeWatchRow(p) {
+  const row = el("div", "wrow");
+  row.dataset.path = p;
+  const name = el("span", "name", p.split("/").pop());
+  name.append(el("small", "", relName(p)));
+  name.title = "Show in the tree";
+  name.onclick = () => reveal(p);
+  const cell = makeCell(p);
+  const rm = el("button", "icon", "×");
+  rm.title = "Remove from the watch list";
+  rm.onclick = () => togglePin(p, false);
+  row.append(name, cell.el, rm, cell.err);
+  return row;
+}
+
+// a pinned folder: a collapsible group that browses like the tree (children load when it is opened)
+function makeWatchGroup(p) {
+  const ul = el("ul", "tree wgroup");
+  ul.dataset.path = p;
+  const li = buildNode({ name: p.split("/").pop(), path: p, expandable: true, watchRoot: true }, new Map());
+  ul.append(li);
+  if (lsGet("pde.watchOpen", {})[p]) expandNode(li, p);
+  return ul;
+}
+
 function renderWatch() {
   const box = $("watch");
-  box.replaceChildren();
-  for (const p of watch) {
-    const row = el("div", "wrow");
-    row.dataset.path = p;
-    const name = el("span", "name", p.split("/").pop());
-    name.append(el("small", "", relName(p)));
-    name.title = "Show in the tree";
-    name.onclick = () => reveal(p);
-    const cell = makeCell(p);
-    const rm = el("button", "icon", "×");
-    rm.title = "Remove from the watch list";
-    rm.onclick = () => togglePin(p);
-    row.append(name, cell.el, rm, cell.err);
-    box.append(row);
+  const want = new Set(watch.map((w) => w.path));
+  for (const [p, e] of watchEls) if (!want.has(p)) { e.remove(); watchEls.delete(p); }
+  for (const w of watch) {
+    if (!watchEls.has(w.path)) watchEls.set(w.path, w.type === "folder" ? makeWatchGroup(w.path) : makeWatchRow(w.path));
+    box.append(watchEls.get(w.path));          // appending again moves it: the saved order is kept
   }
   $("watch-empty").hidden = watch.length > 0;
   document.querySelectorAll(".pin").forEach(refreshPin);
@@ -427,6 +478,7 @@ function clearSearch() {
   $("filter-clear").hidden = true;
   $("results").hidden = true;
   $("ftree").replaceChildren();
+  $("filter-info").textContent = "";
   filterNodes = new Map();
   $("tree").hidden = false;       // the normal tree was only hidden, so it keeps its expand state
 }
@@ -447,6 +499,12 @@ async function runSearch() {
   try {
     const r = await api("GET", "/search?q=" + enc(q));
     if (id !== searchId) return;
+    if (r.indexing) {                          // no index yet: wait for it and ask again
+      info.textContent = "Indexing…";
+      pollIndex();
+      setTimeout(() => { if (id === searchId) runSearch(); }, 1000);
+      return;
+    }
     const map = new Map();
     const matches = new Map(r.results.map((m) => [m.path, m]));
     // values of the matched variables, in one batch
@@ -511,9 +569,133 @@ async function runSearch() {
   }
 }
 
-$("filter").oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 300); };
-$("filter").onkeydown = (e) => { if (e.key === "Escape") clearSearch(); };
-$("filter-clear").onclick = clearSearch;
+$("filter-clear").onclick = () => { clearSearch(); hideSuggest(); };
+
+// --- search index: status and Refresh -----------------------------------------------------------------
+
+let indexPolling = false;
+
+function setIndexStatus(s) {
+  const t = $("index-status");
+  if (s.state === "building") t.textContent = "Indexing…";
+  else if (s.state === "ready") t.textContent = `Index: ${s.variables} variables, ${s.built}` + (s.truncated ? " (limit reached)" : "");
+  else if (s.state === "error") t.textContent = "Index failed: " + s.error;
+  else t.textContent = "No index";
+  $("index-refresh").disabled = s.state === "building";
+}
+
+async function pollIndex() {
+  if (indexPolling) return;
+  indexPolling = true;
+  try {
+    for (;;) {
+      const s = await api("GET", "/index/status");
+      setIndexStatus(s);
+      if (s.state !== "building") return;
+      await sleep(700);
+    }
+  } catch (e) {
+    $("index-status").textContent = "Index: " + e.message;
+  } finally {
+    indexPolling = false;
+  }
+}
+
+async function refreshIndex() {
+  try {
+    setIndexStatus(await api("POST", "/index/refresh", {}));
+    pollIndex();
+  } catch (e) {
+    $("index-status").textContent = "Index: " + e.message;
+  }
+}
+
+$("index-refresh").onclick = refreshIndex;
+
+// --- suggestions for the last part of the path ----------------------------------------------------------
+
+let suggestOn = lsGet("pde.suggest", true) !== false;
+let sugItems = [];
+let sugActive = -1;
+let sugId = 0;
+let sugTimer = null;
+$("suggest-on").checked = suggestOn;
+
+function hideSuggest() {
+  sugId++;
+  sugItems = [];
+  sugActive = -1;
+  $("suggest").hidden = true;
+}
+
+function renderSuggest() {
+  const ul = $("suggest");
+  ul.replaceChildren();
+  sugItems.forEach((it, i) => {
+    const li = el("li", "sug" + (i === sugActive ? " active" : ""));
+    li.append(el("span", "mark " + (it.folder ? "folder" : "leaf"), it.folder ? "▸" : "•"), el("span", "", it.insert));
+    li.title = it.folder ? "Folder" : "Variable";
+    li.onmousedown = (e) => { e.preventDefault(); acceptSuggest(i); };
+    ul.append(li);
+  });
+  ul.hidden = !sugItems.length;
+}
+
+async function showSuggest() {
+  const text = $("filter").value;
+  if (!suggestOn || !text.trim()) { hideSuggest(); return; }
+  const id = ++sugId;
+  try {
+    const r = await api("GET", "/suggest?q=" + enc(text));
+    if (id !== sugId) return;
+    sugItems = r.suggestions;
+    sugActive = sugItems.length ? 0 : -1;
+    renderSuggest();
+  } catch (e) {
+    hideSuggest();
+  }
+}
+
+function acceptSuggest(i) {
+  const it = sugItems[i];
+  if (!it) return;
+  const f = $("filter");
+  f.value = f.value.slice(0, f.value.lastIndexOf("/") + 1) + it.insert + (it.folder ? "/" : "");
+  $("filter-clear").hidden = false;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(runSearch, 300);
+  if (it.folder) showSuggest(); else hideSuggest();       // a folder continues with its children
+  f.focus();
+}
+
+$("suggest-on").onchange = (e) => {
+  suggestOn = e.target.checked;
+  lsSet("pde.suggest", suggestOn);
+  if (suggestOn) showSuggest(); else hideSuggest();
+};
+
+$("filter").oninput = () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(runSearch, 300);
+  clearTimeout(sugTimer);
+  sugTimer = setTimeout(showSuggest, 100);
+};
+
+$("filter").onkeydown = (e) => {
+  const open = !$("suggest").hidden;
+  if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+    e.preventDefault();
+    sugActive = (sugActive + (e.key === "ArrowDown" ? 1 : -1) + sugItems.length) % sugItems.length;
+    renderSuggest();
+  } else if (open && (e.key === "Enter" || e.key === "Tab") && sugActive >= 0) {
+    e.preventDefault();
+    acceptSuggest(sugActive);
+  } else if (e.key === "Escape") {
+    if (open) hideSuggest(); else clearSearch();
+  }
+};
+
+$("filter").onblur = () => setTimeout(hideSuggest, 150);
 
 // --- live values ------------------------------------------------------------------------------------
 
@@ -551,6 +733,7 @@ async function start() {
     banner(e.message);
   }
   renderWatch();
+  refreshIndex();                              // opening the page rebuilds the search index (a walk already running is reused)
   await loadTree();
   pollLoop();
 }

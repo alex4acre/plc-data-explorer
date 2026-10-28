@@ -13,7 +13,13 @@
       <input id="filter" type="text" placeholder="Filter by path, e.g. G1/Gantry" autocomplete="off" spellcheck="false"
              title="Parts separated by / match consecutive levels (substring, any case); array elements as [0]">
       <button id="filter-clear" class="icon" title="Clear the filter" hidden>×</button>
+      <ul id="suggest" class="suggest" hidden></ul>
     </span>
+    <label class="chk" title="Offer completions for the last part of the path while typing">
+      <input id="suggest-on" type="checkbox" checked> Suggestions
+    </label>
+    <button id="index-refresh" title="Walk the PLC symbol tree again and rebuild the search index">Refresh</button>
+    <span id="index-status" class="idx">...</span>
     <label class="switch" title="Allow changing values. Off again after every reload.">
       <input id="write-enable" type="checkbox">
       <span class="track"></span>

@@ -159,7 +159,8 @@ def main():
     check(provider.start() == ctrlxdatalayer.variant.Result.OK, "provider started with a local broker")
     keep = build_tree(provider)
     bus = DatalayerBus(system, "ipc://")
-    ex = Explorer(bus)
+    index_bus = DatalayerBus(system, "ipc://")          # the app's own second client for the background index (no user token)
+    ex = Explorer(bus, index_bus)
     time.sleep(0.5)
     try:
         check(bus.is_connected(), "client connected")
@@ -206,10 +207,16 @@ def main():
         expect_error(lambda: ex.write(S + "GVL/bStop", "true"), BusError, "permission denied comes through", "PERMISSION_DENIED")
         expect_error(lambda: ex.write(S + "PLC_PRG/nope", "1"), BusError, "write to a missing node fails", "")
 
+        check(ex.search("nid")["indexing"] is True, "no index yet: the search starts one")
+        ex.index.wait()
+        st = ex.index.status()
+        check(st["state"] == "ready" and st["variables"] >= 17, f"index built with the app's own client -> {st}")
         found = [r["path"] for r in ex.search("NID")["results"]]
         check(found == [S + "GVL/stConfig/nId"], f"search -> {found}")
+        check([x["name"] for x in ex.suggest("gvl/stc")] == ["stConfig"], "suggestions from the index")
     finally:
         bus.close()
+        index_bus.close()
         provider.stop()
         provider.close()
         system.stop(True)

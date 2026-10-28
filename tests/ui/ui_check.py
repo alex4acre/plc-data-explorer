@@ -109,6 +109,10 @@ def bool_disabled(path, scope="#tree"):
     return js(f"return [...{val(path, scope)}.querySelectorAll('button')].map(b => b.disabled).join()")
 
 
+def watched():
+    return [w["path"] for w in api("GET", "config")["watch"]]
+
+
 def err_of(path, scope="#tree"):
     return js(f"var e = {val(path, scope)}.parentElement.querySelector('.err'); return e && !e.hidden ? e.textContent : ''")
 
@@ -215,6 +219,59 @@ try:
     check(edit("GVL/ctrl/POSE/2", "2.5") and until(f"{val('GVL/ctrl/POSE/2')}.querySelector('.txt').textContent === '2.5'"), "one array element is editable")
     shot("write")
 
+    # search index status and the Refresh button
+    check(until("/^Index: \\d+ variables, \\d\\d:\\d\\d:\\d\\d/.test(document.getElementById('index-status').textContent)", 10), "index status line after the page load")
+    js("document.getElementById('index-refresh').click()")
+    time.sleep(0.5)
+    check(until("/^Index: \\d+ variables/.test(document.getElementById('index-status').textContent) && !document.getElementById('index-refresh').disabled", 10),
+          "Refresh rebuilds the index and shows its status again")
+
+    # suggestions
+    def key(k, scope="document.getElementById('filter')"):
+        js(f"{scope}.dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(k)}}}))")
+
+    def sugs():
+        return js("return [...document.querySelectorAll('#suggest .sug')].map(e => e.textContent).join()")
+
+    def set_filter_raw(text):
+        js(f"var f = document.getElementById('filter'); f.value = {json.dumps(text)}; f.dispatchEvent(new Event('input'))")
+
+    check(js("return document.getElementById('suggest-on').checked") is True, "Suggestions are on by default")
+    set_filter_raw("g1")
+    check(until("document.querySelectorAll('#suggest .sug').length === 2"), "typing shows suggestions")
+    check(sugs() == "▸G1,▸PRG_G1_Pick", "prefix matches first, folders marked")
+    shot("suggest")
+    key("ArrowDown")
+    check(js("return document.querySelector('#suggest .sug.active').textContent") == "▸PRG_G1_Pick", "arrow keys move the selection")
+    key("ArrowUp")
+    key("Enter")
+    check(js("return document.getElementById('filter').value") == "G1/", "Enter accepts a folder and appends a slash")
+    check(until("document.querySelectorAll('#suggest .sug').length > 3"), "after the slash the children are suggested")
+    check("GantrySettings" in sugs() and "rSpeed" not in sugs(), "only the direct children")
+    set_filter_raw("G1/gan")
+    check(until("document.querySelectorAll('#suggest .sug').length === 1") and sugs() == "▸GantrySettings", "typing narrows the children")
+    key("Tab")
+    check(js("return document.getElementById('filter').value") == "G1/GantrySettings/", "Tab accepts too")
+    check(until("document.querySelectorAll('#suggest .sug').length === 6"), "next level suggested")
+    set_filter_raw("G1/GantrySettings/rsp")
+    check(until("document.querySelectorAll('#suggest .sug').length === 1") and sugs() == "•rSpeed", "a variable is marked as a leaf")
+    key("Enter")
+    check(js("return document.getElementById('filter').value") == "G1/GantrySettings/rSpeed", "accepting a variable adds no slash")
+    check(until("document.getElementById('suggest').hidden"), "the list closes after a variable")
+    check(until("document.getElementById('filter-info').textContent === '1 match'", 10), "the filtered tree follows")
+    set_filter_raw("alimits/")
+    check(until("document.querySelectorAll('#suggest .sug').length === 4") and sugs() == "•[0],•[1],•[2],•[3]", "array elements are suggested as [n]")
+    js("document.querySelectorAll('#suggest .sug')[2].dispatchEvent(new MouseEvent('mousedown', {bubbles: true}))")
+    check(js("return document.getElementById('filter').value") == "alimits/[2]", "a mouse click accepts")
+    js("document.getElementById('suggest-on').click()")
+    set_filter_raw("g1/")
+    time.sleep(0.8)
+    check(js("return document.getElementById('suggest').hidden") is True, "no list with Suggestions off")
+    check(js("return localStorage.getItem('pde.suggest')") == "false", "the switch is remembered in the browser")
+    check(until("document.getElementById('filter-info').textContent.includes('match')", 10), "the filtered tree still works")
+    js("document.getElementById('suggest-on').click()")
+    js("document.getElementById('filter-clear').click()")
+
     # path filter shown as a pruned tree
     def set_filter(text):
         js(f"var f = document.getElementById('filter'); f.value = {json.dumps(text)}; f.dispatchEvent(new Event('input'))")
@@ -266,7 +323,9 @@ try:
     check(js(f"return {val('GVL/ctrl/POSE/2')} !== null && {val('GVL/ctrl/POSE/2')}.offsetParent !== null"), "its expand state is kept")
     set_filter("rmax")
     check(until("document.getElementById('filter-info').textContent === '1 match'", 10), "filter again")
-    js("document.getElementById('filter').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+    key("Escape")                                   # the first Esc closes the suggestions, the second clears the filter
+    check(js("return document.getElementById('suggest').hidden"), "Esc closes the suggestion list")
+    key("Escape")
     check(js("return document.getElementById('tree').hidden") is False, "Esc clears the filter")
 
     # watch list
@@ -281,7 +340,7 @@ try:
     check(until(f"{val('PLC_PRG/bRun', '#watch')}.querySelector('button.f').classList.contains('active')"), "watch list button writes")
     check(edit("GVL/rSetpoint", "77", "#watch") and until(f"{val('GVL/rSetpoint', '#watch')}.querySelector('.txt').textContent === '77'"),
           "watch list value is editable")
-    check(api("GET", "config")["watch"] == [A + "PLC_PRG/bRun", A + "GVL/rSetpoint", A + "PLC_PRG/rSine"], "watch list saved in the configuration")
+    check(watched() == [A + "PLC_PRG/bRun", A + "GVL/rSetpoint", A + "PLC_PRG/rSine"], "watch list saved in the configuration")
     shot("watch")
 
     # reload: write switch is off again, watch list stays
@@ -294,7 +353,37 @@ try:
     js("document.querySelectorAll('#watch .wrow .icon')[0].click()")
     js("document.querySelectorAll('#watch .wrow .icon')[0].click()")
     check(until("document.querySelectorAll('#watch .wrow').length === 1"), "watch entries removed")
-    check(api("GET", "config")["watch"] == [A + "PLC_PRG/rSine"], "removal saved")
+    check(watched() == [A + "PLC_PRG/rSine"], "removal saved")
+
+    # a pinned folder is a group in the watch list
+    js("document.getElementById('write-enable').click()")
+    js(f"document.querySelector('#tree .row[data-path=\"{A}G1\"] .pin').click()")
+    check(until(f"document.querySelector('#watch .wgroup[data-path=\"{A}G1\"]')"), "pinning a folder adds a group")
+    check(js("return document.querySelectorAll('#watch .wgroup .val').length") == 0, "a closed group shows no values")
+    check([w for w in api("GET", "config")["watch"] if w["path"] == A + "G1"][0]["type"] == "folder", "the folder entry is saved with its type")
+    js(f"document.querySelector('#watch .wgroup .row[data-path=\"{A}G1\"] .arrow').click()")
+    check(until(val("G1/nState", "#watch")), "opening the group lists its children with values")
+    check(until(f"document.querySelector('#watch .wgroup .row[data-path=\"{A}G1/GantrySettings\"]')"), "sub-folders are listed")
+    check(js(f"return !{val('G1/GantrySettings/rSpeed', '#watch')}"), "sub-folders stay closed until clicked")
+    js(f"document.querySelector('#watch .wgroup .row[data-path=\"{A}G1/Drive\"] .arrow').click()")
+    check(until(val("G1/Drive/rTorque", "#watch")), "a sub-folder opens on click")
+    t1 = text("G1/Drive/rTorque", "#watch")
+    check(until(f"{val('G1/Drive/rTorque', '#watch')}.querySelector('.txt').textContent !== {json.dumps(t1)}", 5), "values in the group are live")
+    js(f"document.querySelector('#watch .wgroup .row[data-path=\"{A}G1/GantrySettings\"] .arrow').click()")
+    check(until(val("G1/GantrySettings/rSpeed", "#watch")), "the struct opens too")
+    check(edit("G1/GantrySettings/rSpeed", "310", "#watch") and until(f"{val('G1/GantrySettings/rSpeed', '#watch')}.querySelector('.txt').textContent === '310'"),
+          "a value is editable inside the group")
+    bool_click("G1/GantrySettings/bEnabled", "f", "#watch")
+    check(until(f"{val('G1/GantrySettings/bEnabled', '#watch')}.querySelector('button.f').classList.contains('active')"), "TRUE/FALSE buttons work inside the group")
+    shot("watch-group")
+    call("POST", S + "/url", {"url": URL})
+    check(until(val("G1/nState", "#watch")), "after a reload the group is back and open")
+    check(js("return document.getElementById('write-enable').checked") is False, "write switch is off again")
+    check(js(f"return !{val('G1/GantrySettings/rSpeed', '#watch')}"), "its sub-folders start closed again")
+    js(f"document.querySelector('#watch .wgroup .row[data-path=\"{A}G1\"] .arrow').click()")
+    check(until("[...document.querySelectorAll('#watch .wgroup .val')].every(e => e.offsetParent === null)"), "collapsing hides the values (they are no longer polled)")
+    js(f"document.querySelector('#watch .wgroup .row[data-path=\"{A}G1\"] .icon').click()")
+    check(until("!document.querySelector('#watch .wgroup')") and A + "G1" not in watched(), "the group is removed")
 
     # narrow screen
     call("POST", S + "/window/rect", {"width": 420, "height": 800})

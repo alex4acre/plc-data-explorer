@@ -1,6 +1,6 @@
 name: plc-data-explorer
 title: PLC Data Explorer
-version: 1.0.2
+version: 1.1.0
 summary: Browse, watch and write PLC application variables on the Data Layer
 description: |
   Browse, watch and write PLC application variables on the Data Layer
