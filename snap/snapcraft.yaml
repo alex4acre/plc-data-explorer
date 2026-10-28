@@ -1,11 +1,11 @@
-name: plc-explorer
-title: PLC Explorer
+name: plc-data-explorer
+title: PLC Data Explorer
 version: 1.0.2
 summary: Browse, watch and write PLC application variables on the Data Layer
 description: |
   Browse, watch and write PLC application variables on the Data Layer
-  Web UI at https://<ctrlx>/plc-explorer (sidebar entry "PLC Explorer"), Data Layer nodes under plc-explorer/...,
-  configuration in the app data of the active configuration (plc-explorer/config.json).
+  Web UI at https://<ctrlx>/plc-data-explorer (sidebar entry "PLC Data Explorer"), Data Layer nodes under plc-data-explorer/...,
+  configuration in the app data of the active configuration (plc-data-explorer/config.json).
 base: core24
 confinement: strict
 grade: stable
@@ -17,7 +17,7 @@ platforms:
     build-for: [arm64]
 
 apps:
-  plc-explorer:
+  plc-data-explorer:
     command: bin/run.sh
     environment:
       LD_LIBRARY_PATH: $SNAP/usr/lib

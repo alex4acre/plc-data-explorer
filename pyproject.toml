@@ -3,7 +3,7 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "plc-explorer"
+name = "plc-data-explorer"
 version = "1.0.2"
 description = "Browse, watch and write PLC application variables on the Data Layer"
 requires-python = ">=3.10"

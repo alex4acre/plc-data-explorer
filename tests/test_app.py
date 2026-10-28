@@ -23,7 +23,7 @@ from app.fake import FakeBus, default_nodes, filler_nodes
 
 
 S = "plc/app/Application/sym/"
-API = "/plc-explorer/api/v1/"
+API = "/plc-data-explorer/api/v1/"
 
 
 class ConvertTest(unittest.TestCase):
@@ -269,7 +269,7 @@ class CoreTest(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.path = os.path.join(self.dir.name, "plc-explorer", "config.json")
+        self.path = os.path.join(self.dir.name, "plc-data-explorer", "config.json")
         self.core = Core(self.path, FakeBus(), log=lambda m: None)
 
     def tearDown(self):
@@ -332,11 +332,11 @@ class WebTest(unittest.TestCase):
             return e.code, json.loads(e.read() or b"null")
 
     def test_page_is_served(self):
-        with self.opener.open(self.base + "/plc-explorer/", timeout=5) as r:
+        with self.opener.open(self.base + "/plc-data-explorer/", timeout=5) as r:
             self.assertIn(b"<title>", r.read())
 
     def test_static_files_stay_inside_www(self):
-        self.assertEqual(self.call("GET", "/plc-explorer/../app/web.py")[0], 404)
+        self.assertEqual(self.call("GET", "/plc-data-explorer/../app/web.py")[0], 404)
 
     def test_config_round_trip(self):
         self.assertEqual(self.call("PATCH", API + "config", {"watch": [S + "GVL/rSetpoint"]}), (200, app.web.core.config))

@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.boschrexroth.com/ctrlx-automation/ctrlx-core/apps/package-manifest/package-manifest.v1.6.schema.json",
   "version": "1.0.2",
-  "id": "plc-explorer",
+  "id": "plc-data-explorer",
   "services": {
     "proxyMapping": [
       {
-        "name": "plc-explorer.web",
-        "url": "/plc-explorer",
-        "binding": "unix://{$SNAP_DATA}/package-run/plc-explorer/web.sock",
+        "name": "plc-data-explorer.web",
+        "url": "/plc-data-explorer",
+        "binding": "unix://{$SNAP_DATA}/package-run/plc-data-explorer/web.sock",
         "restricted": [
-          "/plc-explorer/api"
+          "/plc-data-explorer/api"
         ]
       }
     ]
@@ -17,21 +17,21 @@
   "menus": {
     "sidebar": [
       {
-        "id": "plc-explorer",
-        "title": "PLC Explorer",
+        "id": "plc-data-explorer",
+        "title": "PLC Data Explorer",
         "icon": "bosch-ic-automation",
-        "link": "/plc-explorer/?token=${bearertoken}",
+        "link": "/plc-data-explorer/?token=${bearertoken}",
         "target": "embedded",
         "items": []
       }
     ],
     "overview": [
       {
-        "id": "plc-explorer",
-        "title": "PLC Explorer",
+        "id": "plc-data-explorer",
+        "title": "PLC Data Explorer",
         "description": "Browse, watch and write PLC application variables on the Data Layer",
         "icon": "bosch-ic-automation",
-        "link": "/plc-explorer/?token=${bearertoken}"
+        "link": "/plc-data-explorer/?token=${bearertoken}"
       }
     ]
   },
@@ -39,16 +39,16 @@
     "activeConfiguration": {
       "load": [
         {
-          "id": "plc-explorer",
-          "subject": "PLC Explorer configuration",
-          "url": "/plc-explorer/api/v1/admin/cfg/load"
+          "id": "plc-data-explorer",
+          "subject": "PLC Data Explorer configuration",
+          "url": "/plc-data-explorer/api/v1/admin/cfg/load"
         }
       ],
       "save": [
         {
-          "id": "plc-explorer",
-          "subject": "PLC Explorer configuration",
-          "url": "/plc-explorer/api/v1/admin/cfg/save"
+          "id": "plc-data-explorer",
+          "subject": "PLC Data Explorer configuration",
+          "url": "/plc-data-explorer/api/v1/admin/cfg/save"
         }
       ]
     }
@@ -56,15 +56,15 @@
   "configuration": {
     "appDirectories": [
       {
-        "name": "plc-explorer",
-        "description": "PLC Explorer configuration",
+        "name": "plc-data-explorer",
+        "description": "PLC Data Explorer configuration",
         "icon": "bosch-ic-automation",
         "copyOnLoad": true,
         "writeProtected": false
       }
     ],
     "appPrivateFiles": [
-      "^plc-explorer/.*\\.tmp$"
+      "^plc-data-explorer/.*\\.tmp$"
     ]
   }
 }

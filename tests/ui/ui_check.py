@@ -2,7 +2,7 @@
 
 """End-to-end UI check in headless Firefox via WebDriver (geckodriver), against the simulated ctrlX.
 
-    PLC_EXPLORER_FAKE=1 PLC_EXPLORER_CONFIG=<path of a file that doesn't exist yet> python3 -m app.main   # a FRESH backend each run
+    PLC_DATA_EXPLORER_FAKE=1 PLC_DATA_EXPLORER_CONFIG=<path of a file that doesn't exist yet> python3 -m app.main   # a FRESH backend each run
     geckodriver --port 4444            # Ubuntu's Firefox snap: /snap/bin/firefox.geckodriver --port 4444
     python3 tests/ui/ui_check.py <screenshot folder>    # with the Firefox snap: a folder under ~/snap/firefox/common
 
@@ -17,8 +17,8 @@ import time
 import urllib.request
 
 WD = "http://127.0.0.1:4444"
-PORT = int(os.environ.get("PLC_EXPLORER_PORT", "12736"))
-URL = f"http://127.0.0.1:{PORT}/plc-explorer/?token=dev"
+PORT = int(os.environ.get("PLC_DATA_EXPLORER_PORT", "12736"))
+URL = f"http://127.0.0.1:{PORT}/plc-data-explorer/?token=dev"
 OUT = sys.argv[1] if len(sys.argv) > 1 else None
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 failures = []
@@ -66,7 +66,7 @@ A = "plc/app/Application/sym/"
 
 
 def api(method, path, body=None):
-    req = urllib.request.Request(f"http://127.0.0.1:{PORT}/plc-explorer/api/v1/" + path, method=method,
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}/plc-data-explorer/api/v1/" + path, method=method,
                                  data=None if body is None else json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": "Bearer dev"})
     with opener.open(req, timeout=5) as r:

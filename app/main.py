@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT
 
-"""PLC Explorer: Browse, watch and write PLC application variables on the Data Layer
+"""PLC Data Explorer: Browse, watch and write PLC application variables on the Data Layer
 
-In the snap: UI at https://<ctrlx>/plc-explorer, configuration in the app data of the active
-configuration (plc-explorer/config.json).
+In the snap: UI at https://<ctrlx>/plc-data-explorer, configuration in the app data of the active
+configuration (plc-data-explorer/config.json).
 
-Development with a simulated ctrlX:  PLC_EXPLORER_FAKE=1 python3 -m app.main
-                                     -> http://127.0.0.1:12736/plc-explorer/?token=dev
+Development with a simulated ctrlX:  PLC_DATA_EXPLORER_FAKE=1 python3 -m app.main
+                                     -> http://127.0.0.1:12736/plc-data-explorer/?token=dev
 """
 
 import os
@@ -17,9 +17,9 @@ import time
 import app.web
 from app.core import Core
 
-SNAP_NAME = "plc-explorer"
+SNAP_NAME = "plc-data-explorer"
 IN_SNAP = os.environ.get("SNAP_NAME") == SNAP_NAME
-TCP_PORT = int(os.environ.get("PLC_EXPLORER_PORT", "12736"))
+TCP_PORT = int(os.environ.get("PLC_DATA_EXPLORER_PORT", "12736"))
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 __close_app = False
@@ -36,7 +36,7 @@ def log(message: str):
 
 def config_path() -> str:
     if not IN_SNAP:
-        return os.environ.get("PLC_EXPLORER_CONFIG", os.path.join(SRC, "data", "config.json"))
+        return os.environ.get("PLC_DATA_EXPLORER_CONFIG", os.path.join(SRC, "data", "config.json"))
     # the active configuration appears a little after the app starts on boot
     active = os.path.join(os.environ["SNAP_COMMON"], "solutions", "activeConfiguration")
     waited = 0
@@ -50,14 +50,14 @@ def config_path() -> str:
 
 def start_datalayer():
     """(system, bus) - the app only reads and writes PLC variables as a client, it publishes no nodes."""
-    if not IN_SNAP and os.environ.get("PLC_EXPLORER_FAKE"):
+    if not IN_SNAP and os.environ.get("PLC_DATA_EXPLORER_FAKE"):
         from app.fake import FakeBus
         log("Using a simulated ctrlX (development mode)")
         return None, FakeBus()
     # outside the snap, e.g. "tcp://boschrexroth:boschrexroth@192.168.1.1?sslport=443" (needs Ubuntu 24.04)
     connection = "ipc://" if IN_SNAP else os.environ.get("DATALAYER_CONNECTION")
     if not connection:
-        raise SystemExit("Set PLC_EXPLORER_FAKE=1 (simulated ctrlX) or DATALAYER_CONNECTION")
+        raise SystemExit("Set PLC_DATA_EXPLORER_FAKE=1 (simulated ctrlX) or DATALAYER_CONNECTION")
     import ctrlxdatalayer
     from app.bus import DatalayerBus
     system = ctrlxdatalayer.system.System("")
@@ -67,7 +67,7 @@ def start_datalayer():
 
 def start_webserver():
     if IN_SNAP:
-        # the ctrlX reverse proxy forwards /plc-explorer to this socket (package-manifest.json, proxyMapping)
+        # the ctrlX reverse proxy forwards /plc-data-explorer to this socket (package-manifest.json, proxyMapping)
         sock_dir = os.path.join(os.environ["SNAP_DATA"], "package-run", SNAP_NAME)
         os.makedirs(sock_dir, exist_ok=True)
         sock_file = os.path.join(sock_dir, "web.sock")

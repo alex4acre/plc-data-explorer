@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 
-"""Web UI and REST API, served behind the ctrlX reverse proxy at /plc-explorer.
+"""Web UI and REST API, served behind the ctrlX reverse proxy at /plc-data-explorer.
 
-The proxy checks the bearer token for the "restricted" paths of the package manifest (/plc-explorer/api), so
+The proxy checks the bearer token for the "restricted" paths of the package manifest (/plc-data-explorer/api), so
 handlers only see authenticated requests. A handler that needs to call the ctrlX REST API itself can pass the
 caller's token on: self.headers["Authorization"] to https://localhost/... (e.g. /automation/api/v2/nodes/...).
 """
@@ -20,7 +20,7 @@ from app.bus import BusError
 from app.core import ConfigError
 from app.explorer import WriteError
 
-BASE = "/plc-explorer"
+BASE = "/plc-data-explorer"
 API = BASE + "/api/v1"
 MAX_BODY = 1024 * 1024
 

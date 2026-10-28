@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// PLC Explorer UI. The ctrlX sidebar opens /plc-explorer/?token=<bearer token>; every API call sends it back.
+// PLC Data Explorer UI. The ctrlX sidebar opens /plc-data-explorer/?token=<bearer token>; every API call sends it back.
 
 "use strict";
 
