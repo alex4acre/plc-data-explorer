@@ -96,6 +96,19 @@ def edit(path, value, scope="#tree"):
     return True
 
 
+def active(path, scope="#tree"):
+    """Which boolean button is highlighted: 'TRUE', 'FALSE' or None."""
+    return js(f"var b = {val(path, scope)}.querySelector('button.active'); return b ? b.textContent : null")
+
+
+def bool_click(path, which, scope="#tree"):
+    js(f"{val(path, scope)}.querySelector('button.{which}').click()")
+
+
+def bool_disabled(path, scope="#tree"):
+    return js(f"return [...{val(path, scope)}.querySelectorAll('button')].map(b => b.disabled).join()")
+
+
 def err_of(path, scope="#tree"):
     return js(f"var e = {val(path, scope)}.parentElement.querySelector('.err'); return e && !e.hidden ? e.textContent : ''")
 
@@ -119,6 +132,9 @@ try:
     check("enum E_Mode" in js(f"return {val('PLC_PRG/eMode')}.title"), "enum type in the tooltip")
     check(js(f"return document.querySelector('.row[data-path=\"{A}PLC_PRG/aSamples\"] .count').textContent") == "(5)"
           and js(f"return !document.querySelector('.val[data-path=\"{A}PLC_PRG/aSamples\"]')"), "array is a folder with a count, no value of its own")
+    expand("GVL")
+    check(until(val("GVL/bEmergencyStop")), "GVL loaded early")
+    js(f"{val('PLC_PRG/bRun')}.scrollIntoView({{block: 'center'}})")
     shot("tree")
 
     # writing is off by default
@@ -127,7 +143,15 @@ try:
     time.sleep(0.4)
     check(js(f"return !{val('PLC_PRG/sMessage')}.querySelector('input[type=text]')"), "no edit field while writing is off")
 
+    check(active("PLC_PRG/bRun") == "TRUE" and active("PLC_PRG/bAlarm") == "FALSE", "boolean buttons highlight the current value")
+    check(bool_disabled("PLC_PRG/bRun") == "true,true", "boolean buttons are disabled while writing is off")
+    bool_click("PLC_PRG/bRun", "f")
+    time.sleep(0.5)
+    check(active("PLC_PRG/bRun") == "TRUE" and api("POST", "values", {"paths": [A + "PLC_PRG/bRun"]})["values"][0]["value"] is True,
+          "a disabled button writes nothing")
+
     js("document.getElementById('write-enable').click()")
+    check(bool_disabled("PLC_PRG/bRun") == "false,false", "boolean buttons are enabled with writing on")
     check(edit("PLC_PRG/sMessage", "Hello"), "edit field opens with writing on")
     check(until(f"{val('PLC_PRG/sMessage')}.querySelector('.txt').textContent === '\"Hello\"'"), "Enter writes the string")
     check(api("POST", "values", {"paths": [A + "PLC_PRG/sMessage"]})["values"][0]["value"] == "Hello", "the backend has it")
@@ -149,18 +173,25 @@ try:
     time.sleep(0.4)
     check(js(f"return !{val('PLC_PRG/nCounter')}.querySelector('input[type=text]')"), "read-only variable has no edit field")
 
-    # boolean toggle
-    check(js(f"return getComputedStyle({val('PLC_PRG/bRun')}.querySelector('.switch')).display") != "none", "boolean shows a toggle switch")
-    js(f"{val('PLC_PRG/bRun')}.querySelector('input').click()")
-    check(until(f"{val('PLC_PRG/bRun')}.querySelector('.txt').textContent === 'false'"), "toggle writes false")
+    # boolean buttons
+    check(js(f"return getComputedStyle({val('PLC_PRG/bRun')}.querySelector('button.t')).display") != "none"
+          and js(f"return {val('PLC_PRG/bRun')}.querySelectorAll('button').length") == 2, "boolean shows TRUE and FALSE buttons")
+    bool_click("PLC_PRG/bRun", "t")
+    time.sleep(0.4)
+    check(active("PLC_PRG/bRun") == "TRUE", "clicking the active button does nothing")
+    bool_click("PLC_PRG/bRun", "f")
+    check(until(f"{val('PLC_PRG/bRun')}.querySelector('button.f').classList.contains('active')"), "FALSE button writes false and lights up")
     check(api("POST", "values", {"paths": [A + "PLC_PRG/bRun"]})["values"][0]["value"] is False, "the backend has false")
+    api("PUT", "node?path=" + A + "PLC_PRG/bRun", {"value": True})
+    check(until(f"{val('PLC_PRG/bRun')}.querySelector('button.t').classList.contains('active')"), "highlight follows a change made by the PLC")
+    js(f"document.querySelector('.row[data-path=\"{A}PLC_PRG/bRun\"] .pin').click()")      # also in the watch list
 
     # permission denied
-    js("document.querySelector('.row[data-path=\"" + A + "GVL\"] .arrow').click()")
     check(until(val("GVL/bEmergencyStop")), "GVL loaded")
-    js(f"{val('GVL/bEmergencyStop')}.querySelector('input').click()")
+    bool_click("GVL/bEmergencyStop", "t")
     check(until(f"{val('GVL/bEmergencyStop')}.parentElement.querySelector('.err').textContent.includes('PERMISSION_DENIED')"),
           "DL_PERMISSION_DENIED shown inline")
+    check(active("GVL/bEmergencyStop") == "FALSE" and bool_disabled("GVL/bEmergencyStop") == "false,false", "refused write leaves the old highlight, buttons usable again")
     expand("GVL/stConfig")
     check(until(val("GVL/stConfig/nId")), "nested struct expands")
 
@@ -168,6 +199,7 @@ try:
     check(text("GVL/eZone") == "Infeed", "GVL enum read")
     js(f"{val('GVL/eZone')}.click()")
     check(until(f"{val('GVL/eZone')}.querySelector('select')"), "enum edit shows a drop-down")
+    until(f"{val('GVL/eZone')}.querySelectorAll('option').length === 3")        # the names arrive asynchronously
     check(js(f"return [...{val('GVL/eZone')}.querySelectorAll('option')].map(o => o.textContent).join()") == "Infeed,GoKart_1,GoKart_2",
           "drop-down lists the enum names")
     js(f"var s = {val('GVL/eZone')}.querySelector('select'); s.value = 'GoKart_1'; s.dispatchEvent(new Event('change'))")
@@ -199,20 +231,27 @@ try:
     js(f"document.querySelector('.row[data-path=\"{A}GVL/rSetpoint\"] .pin').click()")
     check(until(f"document.querySelector('#watch .wrow')"), "pinned variable appears in the watch list")
     js(f"document.querySelector('.row[data-path=\"{A}PLC_PRG/rSine\"] .pin').click()")
-    check(until("document.querySelectorAll('#watch .wrow').length === 2"), "second pin")
+    check(until("document.querySelectorAll('#watch .wrow').length === 3"), "second pin")
     sine = text("PLC_PRG/rSine", "#watch")
     check(until(f"document.querySelector('#watch .val[data-path=\"{A}PLC_PRG/rSine\"] .txt').textContent !== {json.dumps(sine)}", 5), "watch values are live")
+    check(active("PLC_PRG/bRun", "#watch") == "TRUE", "boolean buttons in the watch list")
+    bool_click("PLC_PRG/bRun", "f", "#watch")
+    check(until(f"{val('PLC_PRG/bRun', '#watch')}.querySelector('button.f').classList.contains('active')"), "watch list button writes")
     check(edit("GVL/rSetpoint", "77", "#watch") and until(f"{val('GVL/rSetpoint', '#watch')}.querySelector('.txt').textContent === '77'"),
           "watch list value is editable")
-    check(api("GET", "config")["watch"] == [A + "GVL/rSetpoint", A + "PLC_PRG/rSine"], "watch list saved in the configuration")
+    check(api("GET", "config")["watch"] == [A + "PLC_PRG/bRun", A + "GVL/rSetpoint", A + "PLC_PRG/rSine"], "watch list saved in the configuration")
     shot("watch")
 
     # reload: write switch is off again, watch list stays
     call("POST", S + "/url", {"url": URL})
-    check(until("document.querySelectorAll('#watch .wrow').length === 2"), "watch list is back after a reload")
+    check(until("document.querySelectorAll('#watch .wrow').length === 3"), "watch list is back after a reload")
+    check(until(f"{val('PLC_PRG/bRun', '#watch')}.querySelector('button.active')") and bool_disabled("PLC_PRG/bRun", "#watch") == "true,true",
+          "watch list booleans are disabled after a reload (writing off)")
     check(js("return document.getElementById('write-enable').checked") is False, "write switch is off after a reload")
-    js(f"document.querySelector('#watch .wrow .icon').click()")
-    check(until("document.querySelectorAll('#watch .wrow').length === 1"), "watch entry removed")
+    shot("watch-reload")
+    js("document.querySelectorAll('#watch .wrow .icon')[0].click()")
+    js("document.querySelectorAll('#watch .wrow .icon')[0].click()")
+    check(until("document.querySelectorAll('#watch .wrow').length === 1"), "watch entries removed")
     check(api("GET", "config")["watch"] == [A + "PLC_PRG/rSine"], "removal saved")
 
     # narrow screen

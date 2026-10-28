@@ -86,14 +86,15 @@ function makeCell(path) {
   const box = el("span", "val");
   box.dataset.path = path;
   const txt = el("span", "txt", "…");
-  const sw = el("label", "switch");
-  const cb = el("input");
-  cb.type = "checkbox";
-  sw.append(cb, el("span", "track"));
-  box.append(txt, sw);
-  const cell = { path, el: box, txt, cb, err: el("div", "err"), editing: false };
+  const bools = el("span", "bools");       // two separate buttons, shown for booleans only
+  const bTrue = el("button", "bool t", "TRUE");
+  const bFalse = el("button", "bool f", "FALSE");
+  bools.append(bTrue, bFalse);
+  box.append(txt, bools);
+  const cell = { path, el: box, txt, bTrue, bFalse, pending: false, err: el("div", "err"), editing: false };
   cell.err.hidden = true;
-  cb.onchange = () => writeValue(cell, cb.checked);
+  bTrue.onclick = () => setBool(cell, true);
+  bFalse.onclick = () => setBool(cell, false);
   box.onclick = (e) => { if (e.target === box || e.target === txt) startEdit(cell); };
   cells.add(cell);
   renderCell(cell, false);
@@ -117,9 +118,14 @@ function renderCell(cell, flash) {
   const text = fmt(s);
   const changed = cell.txt.textContent !== text;
   cell.txt.textContent = text;
-  cell.cb.checked = s.value === true;
+  if (s.type === "bool8") {
+    const on = s.value === true;
+    cell.bTrue.classList.toggle("active", on);
+    cell.bFalse.classList.toggle("active", !on);
+    cell.bTrue.disabled = cell.bFalse.disabled = !writeOn || !s.writable || cell.pending;
+  }
   box.title = typeLabel(s) + (s.writable ? "" : " (read-only)") + (text.length > 40 ? "\n" + text : "");
-  if (changed && flash) {
+  if (changed && flash && s.type !== "bool8") {
     box.classList.add("flash");
     setTimeout(() => box.classList.remove("flash"), 400);
   }
@@ -210,6 +216,19 @@ async function startEnumEdit(cell, s) {
   select.onblur = () => { if (cell.editing) { showErr(cell, ""); done(); } };
 }
 
+async function setBool(cell, value) {
+  const s = state[cell.path];
+  if (!s || s.value === value || cell.pending) return;     // the active button does nothing
+  cell.pending = true;
+  renderCell(cell, false);
+  try {
+    await writeValue(cell, value);
+  } finally {
+    cell.pending = false;
+    renderCell(cell, false);
+  }
+}
+
 async function writeValue(cell, value) {
   try {
     const r = await api("PUT", "/node?path=" + enc(cell.path), { value });
@@ -226,6 +245,7 @@ async function writeValue(cell, value) {
 $("write-enable").onchange = (e) => {
   writeOn = e.target.checked;
   document.body.classList.toggle("writeon", writeOn);
+  for (const c of cells) renderCell(c, false);
   if (!writeOn) {
     for (const c of cells) { if (c.editing) c.el.querySelector("input[type=text], select").blur(); showErr(c, ""); }
   }

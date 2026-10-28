@@ -131,12 +131,8 @@ ul.tree ul { padding-left: 18px; border-left: 1px dotted var(--line); margin-lef
 .val.flash { background: var(--flash); transition: none; }
 .val.ro { color: var(--muted); }
 .val.bad { color: var(--bad); }
-body.writeon .val.w { cursor: text; outline: 1px dashed var(--line); }
-body.writeon .val.w:hover { outline-color: var(--accent); background: #fff; }
-.val .switch { display: none; }
-body.writeon .val.w.isbool .switch { display: inline-flex; }
-body.writeon .val.w.isbool .txt { display: none; }
-body.writeon .val.w.isbool { outline: none; cursor: default; }
+body.writeon .val.w:not(.isbool) { cursor: text; outline: 1px dashed var(--line); }
+body.writeon .val.w:not(.isbool):hover { outline-color: var(--accent); background: #fff; }
 .val input[type=text] { width: 100%; height: 26px; font-family: var(--mono); text-align: right; }
 .err { flex: 1 0 100%; padding: 0 0 4px 26px; color: var(--bad); font-size: 12px; }
 .sub-hint { padding: 4px 8px 6px 26px; color: var(--muted); }
@@ -156,3 +152,18 @@ body.writeon .val.w.isbool { outline: none; cursor: default; }
 .val.editing .txt { display: none; }
 .val.editing { padding: 0; flex-basis: 46%; }
 .val select { width: 100%; height: 26px; font-family: var(--mono); }
+
+/* boolean: two separate buttons (not a segmented toggle); the one matching the value is highlighted */
+.val .bools { display: none; }
+.val.isbool .bools { display: inline-flex; gap: 6px; vertical-align: middle; }
+.val.isbool .txt { display: none; }
+.val.isbool { padding: 0 2px; }
+button.bool {
+  height: 22px; padding: 0 8px; font-size: 11px; font-weight: 600; letter-spacing: .3px; background: var(--card);
+  color: var(--muted); border: 1px solid var(--line); border-radius: 4px; cursor: pointer;
+}
+button.bool.t.active { background: var(--ok); border-color: var(--ok); color: #fff; }
+button.bool.f.active { background: #8a949e; border-color: #8a949e; color: #fff; }
+button.bool:disabled { cursor: default; opacity: .6; }
+button.bool.active:disabled { opacity: .85; }
+button.bool:not(:disabled):not(.active):hover { border-color: var(--accent); color: var(--accent); }
