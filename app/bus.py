@@ -45,7 +45,8 @@ class DatalayerBus:
 
     def _check(self, result, what):
         if result != self._Result.OK:
-            raise BusError(f"{what}: {result.name}", result.name if result.name.startswith("DL_") else "DL_" + result.name)
+            code = result.name if result.name.startswith("DL_") else "DL_" + result.name
+            raise BusError(f"{what}: {code}", code)
 
     @contextlib.contextmanager
     def session(self, token: str = ""):
