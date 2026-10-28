@@ -1,6 +1,6 @@
 name: plc-data-explorer
 title: PLC Data Explorer
-version: 1.1.0
+version: 1.1.1
 summary: Browse, watch and write PLC application variables on the Data Layer
 description: |
   Browse, watch and write PLC application variables on the Data Layer
@@ -42,6 +42,38 @@ parts:
     source: snap/local/deps
     python-requirements:
       - requirements.txt
+    # Trim the snap: what the app never imports at run time. The app only needs ctrlxdatalayer, flatbuffers and
+    # comm.datalayer (checked with the imports of the datalayer wheel); ctrlx-fbs also ships the types of other
+    # ctrlX apps (motion, script, ethercat, ...) and the venv ships its own pip, setuptools and wheel.
+    prime:
+      - -bin/activate*
+      - -bin/Activate.ps1
+      - -bin/pip*
+      - -bin/wheel
+      - -lib/python3.12/site-packages/_distutils_hack
+      - -lib/python3.12/site-packages/distutils-precedence.pth
+      - -lib/python3.12/site-packages/pip
+      - -lib/python3.12/site-packages/pip-*
+      - -lib/python3.12/site-packages/setuptools
+      - -lib/python3.12/site-packages/setuptools-*
+      - -lib/python3.12/site-packages/wheel
+      - -lib/python3.12/site-packages/wheel-*
+      - -lib/python3.12/site-packages/packaging
+      - -lib/python3.12/site-packages/packaging-*
+      - -lib/python3.12/site-packages/common
+      - -lib/python3.12/site-packages/motion
+      - -lib/python3.12/site-packages/script
+      - -lib/python3.12/site-packages/web
+      - -lib/python3.12/site-packages/systeminfo
+      - -lib/python3.12/site-packages/storage
+      - -lib/python3.12/site-packages/networkmanager
+      - -lib/python3.12/site-packages/packagemanager
+      - -lib/python3.12/site-packages/comm/axisprofile
+      - -lib/python3.12/site-packages/comm/drive
+      - -lib/python3.12/site-packages/comm/ethercat
+      - -lib/python3.12/site-packages/comm/opcua
+      - -lib/python3.12/site-packages/comm/osci
+      - -lib/python3.12/site-packages/comm/profinet
 
   # The app package, copied into the venv's site-packages (bin/run.sh imports app.main).
   app:
