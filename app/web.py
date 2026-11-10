@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from app.bus import BusError
 from app.core import ConfigError
 from app.explorer import WriteError
+from app import projectsync
 
 BASE = "/plc-data-explorer"
 API = BASE + "/api/v1"
@@ -26,6 +27,9 @@ MAX_BODY = 1024 * 1024
 
 core = None          # set by main
 www_dir = None       # set by main
+solution_dir = None  # set by main: the active configuration folder (project sync files of plc/ and io/)
+fake_webdav = False  # simulated ctrlX: serve GET /solutions/webdav/appdata/... from solution_dir like ctrlX does
+WEBDAV = "/solutions/webdav/appdata/"
 
 ROUTES = [
     ("GET", r"/state", "get_state"),
@@ -40,6 +44,7 @@ ROUTES = [
     ("GET", r"/suggest", "get_suggest"),
     ("GET", r"/index/status", "get_index_status"),
     ("POST", r"/index/refresh", "post_index_refresh"),
+    ("GET", r"/sync", "get_sync"),
     ("POST", r"/admin/cfg/load", "cfg_load"),
     ("POST", r"/admin/cfg/save", "cfg_save"),
 ]
@@ -90,6 +95,8 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
                         if route_method == method:
                             return getattr(self, handler)(*[unquote(g) for g in m.groups()])
                 raise HttpError(405 if matched else 404, "Method not allowed" if matched else "Not found")
+            if fake_webdav and method == "GET" and path.startswith(WEBDAV):
+                return self.send_fake_webdav(unquote(path[len(WEBDAV):]))
             if method == "GET" and (path == BASE or path.startswith(BASE + "/")):
                 return self.send_static(path[len(BASE):].lstrip("/") or "index.html")
             raise HttpError(404, "Not found")
@@ -212,6 +219,21 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
 
     def get_search(self):
         self.send_json(200, core.explorer.search(self.q("q"), self.token()))
+
+    # --- project sync files of the engineering tools (read only; the page downloads them over WebDAV) -----
+
+    def get_sync(self):
+        if not solution_dir:
+            raise HttpError(503, "The active configuration is not available")
+        self.send_json(200, projectsync.status(solution_dir))
+
+    def send_fake_webdav(self, rel):
+        root = os.path.realpath(solution_dir or "")
+        full = os.path.realpath(os.path.join(root, rel))
+        if not solution_dir or not full.startswith(root + os.sep) or not os.path.isfile(full):
+            raise HttpError(404, "Not found")
+        with open(full, "rb") as f:
+            self.send_bytes(200, f.read(), "application/octet-stream")
 
     # --- active configuration (ctrlX calls these when a configuration is loaded or saved) ---------
 

@@ -16,7 +16,7 @@ import sys
 import time
 import urllib.request
 
-WD = "http://127.0.0.1:4444"
+WD = os.environ.get("WEBDRIVER", "http://127.0.0.1:4444")   # another geckodriver may hold 4444
 PORT = int(os.environ.get("PLC_DATA_EXPLORER_PORT", "12736"))
 URL = f"http://127.0.0.1:{PORT}/plc-data-explorer/?token=dev"
 OUT = sys.argv[1] if len(sys.argv) > 1 else None
@@ -454,6 +454,22 @@ try:
     js(f"document.querySelector('#watch .wgroup .row[data-path=\"{A}G1\"] .icon').click()")
     check(until("!document.querySelector('#watch .wgroup')") and A + "G1" not in watched(), "the group is removed")
 
+    # project sync window (the simulated backend creates a PLC and an I/O sync set in data/solution)
+    js("document.getElementById('sync-open').click()")
+    check(until("document.getElementById('sync-dlg').open && document.querySelectorAll('#sync-body .sync-tool').length === 2"),
+          "Project sync opens with PLC Engineering and I/O Engineering")
+    check(js("return document.getElementById('sync-body').textContent.includes('Untitled3_controller.project')"), "the PLC download is named _controller")
+    check(js("return document.getElementById('sync-body').textContent.includes('Untitled1_controller.io.project')"), "the I/O download keeps .io.project")
+    check(js("return [...document.querySelectorAll('#sync-body table.settings th')].slice(0,3).map(e => e.textContent).join('|') === 'Setting|Value|Note'"),
+          "status is a Setting | Value | Note table")
+    check(js("return [...document.querySelectorAll('#sync-dlg button')].every(b => b.title)"), "every button in the window has a hint")
+    js("document.querySelector('#sync-body .sync-tool button.withicon').click()")
+    check(until("(document.querySelector('#sync-body .dlmsg') || {}).textContent === 'saved as Untitled3_controller.project'"),
+          "Download fetches the project over WebDAV")
+    shot("project-sync")
+    js("document.getElementById('sync-close').click()")
+    check(until("!document.getElementById('sync-dlg').open"), "the window closes")
+
     # narrow screen
     call("POST", S + "/window/rect", {"width": 420, "height": 800})
     time.sleep(0.5)
@@ -461,6 +477,11 @@ try:
     check(js("var w = document.getElementById('watch-card').getBoundingClientRect(), t = document.getElementById('tree-card').getBoundingClientRect(); return w.top >= t.bottom - 1"),
           "watch list moves below the tree")
     shot("narrow")
+    js("document.getElementById('sync-open').click()")
+    check(until("document.querySelectorAll('#sync-body .sync-tool').length === 2"), "Project sync opens on a narrow screen")
+    check(js("var d = document.getElementById('sync-dlg'); return d.scrollWidth <= d.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1"),
+          "the sync window has no horizontal scroll on a narrow screen")
+    shot("project-sync-narrow")
 finally:
     call("DELETE", S)
 

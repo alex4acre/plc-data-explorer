@@ -25,6 +25,11 @@
       <span class="track"></span>
       <span class="switch-text">Write enabled</span>
     </label>
+    <button id="sync-open" class="withicon"
+            title="Projects that PLC Engineering and I/O Engineering synced to this controller: status and download, e.g. to compare them with your project (Project &gt; Compare)">
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1v9M4.5 6.5 8 10l3.5-3.5M2 12v2.5h12V12" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+      Project sync
+    </button>
     <span id="conn" class="chip">...</span>
   </header>
   <div id="banner" class="banner" hidden></div>
@@ -44,6 +49,17 @@
       <p id="watch-empty" class="hint">Pin variables with the + button to watch and edit them here.</p>
     </aside>
   </main>
+  <dialog id="sync-dlg" aria-labelledby="sync-title">
+    <div class="dlg-head">
+      <h2 id="sync-title">Project sync files on this controller</h2>
+      <button id="sync-reload" title="Read the sync files again">Reload</button>
+      <button id="sync-close" class="icon" title="Close">×</button>
+    </div>
+    <p class="hint">When PLC Engineering or I/O Engineering syncs a project, it stores the complete project file on the
+      controller. Download it and pick it in your engineering tool under <b>Project &gt; Compare</b> to see what differs
+      from the project you have open. The download is named <i>&lt;name&gt;_controller</i> so it does not replace your own file.</p>
+    <div id="sync-body"><p class="hint">Reading...</p></div>
+  </dialog>
   <script src="app.js"></script>
 </body>
 </html>

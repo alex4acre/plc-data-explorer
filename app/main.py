@@ -101,6 +101,14 @@ def main():
     core.start()
     log(f"Configuration: {path}")
     app.web.core = core
+    if IN_SNAP:
+        app.web.solution_dir = os.path.dirname(os.path.dirname(path))   # .../activeConfiguration
+    else:
+        app.web.solution_dir = os.environ.get("PLC_DATA_EXPLORER_SOLUTION", os.path.join(SRC, "data", "solution"))
+        if os.environ.get("PLC_DATA_EXPLORER_FAKE"):
+            from app.fake import make_sync_sample
+            make_sync_sample(app.web.solution_dir)
+            app.web.fake_webdav = True
     app.web.www_dir = os.path.join(os.environ["SNAP"], "www") if IN_SNAP else os.path.join(SRC, "www")
     server = start_webserver()
 

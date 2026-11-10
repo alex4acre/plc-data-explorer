@@ -758,6 +758,174 @@ async function pollLoop() {
   }
 }
 
+// --- project sync files (PLC Engineering, I/O Engineering) -------------------------------------------
+// The backend lists <tool>/src of the active configuration; files come over the ctrlX solutions WebDAV share
+// with the user's token, so ctrlX applies the user's permissions.
+
+const WEBDAV = "/solutions/webdav/appdata/";
+
+function fmtSize(n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+  if (n >= 1024) return Math.round(n / 1024) + " kB";
+  return n + " B";
+}
+
+function fmtTime(iso) {
+  return iso ? iso.replace("T", " ") : "-";
+}
+
+async function davDownload(folder, file, saveAs, btn, msg) {
+  btn.disabled = true;
+  msg.className = "dlmsg";
+  msg.textContent = "downloading...";
+  try {
+    const r = await fetch(WEBDAV + folder.split("/").map(enc).join("/") + "/" + enc(file),
+                          { headers: { Authorization: "Bearer " + TOKEN } });
+    if (!r.ok) {
+      throw new Error(`${r.status} ${r.statusText}` +
+        (r.status === 401 || r.status === 403 ? " (your ctrlX user may not read the app data)" : ""));
+    }
+    const url = URL.createObjectURL(await r.blob());
+    const a = el("a");
+    a.href = url;
+    a.download = saveAs;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    msg.className = "dlmsg yes";
+    msg.textContent = "saved as " + saveAs;
+  } catch (e) {
+    msg.className = "dlmsg no";
+    msg.textContent = "download failed: " + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function dlButton(folder, file, saveAs, label, hint) {
+  const wrap = el("span");
+  const b = el("button", "withicon");
+  b.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1v9M4.5 6.5 8 10l3.5-3.5M2 12v2.5h12V12" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+  b.append(label);
+  b.title = hint;
+  const msg = el("span", "dlmsg");
+  b.addEventListener("click", () => davDownload(folder, file, saveAs, b, msg));
+  wrap.append(b, msg);
+  return wrap;
+}
+
+function yesNo(v, yesText, noText, hint) {
+  const s = el("span", v === true ? "yes" : v === false ? "no" : "", v === true ? yesText : v === false ? noText : "unknown");
+  s.title = hint;
+  return s;
+}
+
+function settingsTable(rows) {
+  const t = el("table", "settings");
+  const head = t.createTHead().insertRow();
+  for (const h of ["Setting", "Value", "Note"]) head.append(el("th", "", h));
+  const body = t.createTBody();
+  for (const [name, value, note, hint] of rows) {
+    const tr = body.insertRow();
+    const c0 = tr.insertCell();
+    c0.textContent = name;
+    if (hint) c0.title = hint;
+    const c1 = tr.insertCell();
+    c1.className = "v";
+    if (value instanceof Node) c1.append(value); else c1.textContent = value == null || value === "" ? "-" : String(value);
+    if (hint) c1.title = c1.title || hint;
+    const c2 = tr.insertCell();
+    c2.className = "note";
+    c2.textContent = note || "";
+  }
+  return t;
+}
+
+function renderSyncTool(t) {
+  const box = el("section", "sync-tool");
+  box.append(el("h3", "", t.tool));
+  for (const e of t.errors) box.append(el("div", "errbox", "Could not read " + e));
+  if (!t.present) {
+    box.append(el("p", "hint", `There is no ${t.folder}/ folder in the active configuration: ${t.tool} has not synced or downloaded anything to this controller.`));
+    return box;
+  }
+  if (t.inProgress) {
+    box.append(el("div", "warnbox",
+      `A sync started ${fmtTime(t.inProgress.start)}${t.inProgress.computer ? " from " + t.inProgress.computer : ""} has not finished. ` +
+      "The files below may be incomplete; sync again from the engineering tool."));
+  }
+  const set = t.sets[0];
+  if (!set || !set.project) {
+    box.append(el("p", "hint", `No synced project on this controller. In ${t.tool}, sync the project to the controller first, then press Reload.`));
+  } else {
+    const p = set.project;
+    const sy = set.sync || {};
+    const run = t.running;
+    const rows = [
+      ["Synced project", dlButton(t.folder + "/src", p.name, p.download, "Download",
+        `Save the synced project as ${p.download}, then pick it in ${t.tool} under Project > Compare`),
+        `${p.name} (${fmtSize(p.size)}), saved as ${p.download}`, "The complete project file the engineering tool stored on the controller"],
+      ["Synced at", fmtTime(p.modified), "Time the project file was written on the controller",
+        "Controller time of the last sync"],
+      ["Synced from", [sy.MachineName, sy.UserName].filter(Boolean).join(" / "), "PC / Windows user",
+        "Which PC and user did the sync"],
+      ["Project file on that PC", sy.ProjectCompleteFilename, "", "Where the project lives on the PC that synced it"],
+      ["Tool version", sy.ProductVersionText || sy.ProductProfileName, "", "Engineering tool version used for the sync"],
+      ["In sync with the controller", yesNo(sy.InSyncWithRuntime, "yes", "no",
+        "As written by the engineering tool at the sync: does the synced project match what was downloaded to the controller?"),
+        sy.InSyncWithRuntime === false ? "The project was changed after the last download" : "",
+        "The engineering tool's own flag (InSyncWithRuntime)"],
+    ];
+    if (run) {
+      const same = run.project && p.name && run.project.toLowerCase() === p.name.toLowerCase();
+      rows.push(["Last downloaded project", run.project,
+        same ? "Same project as the synced one" : "Not the synced project: the controller runs a different project",
+        "The project the engineering tool last downloaded to the controller (run/LastLoaded.Sync.json)"]);
+    }
+    box.append(settingsTable(rows));
+    if (t.sets.length > 1) {
+      box.append(el("p", "hint", `Also on the controller: ${t.sets.slice(1).map((s) => s.name).join(", ")} (older sync sets, listed under All files).`));
+    }
+  }
+  if (t.files.length) {
+    const d = el("details", "sync-files");
+    const sm = el("summary", "", `All files in ${t.folder}/src (${t.files.length})`);
+    sm.title = "Every file of the sync, e.g. libraries and device descriptions, to open the project on another PC";
+    d.append(sm);
+    const ul = el("ul");
+    for (const f of t.files) {
+      const li = el("li");
+      li.append(el("span", "", `${f.name}  (${fmtSize(f.size)}, ${fmtTime(f.modified)})`),
+        dlButton(t.folder + "/src", f.name, f.name, "Download", "Save " + f.name + " under its own name"));
+      ul.append(li);
+    }
+    d.append(ul);
+    box.append(d);
+  }
+  return box;
+}
+
+async function loadSync() {
+  const body = $("sync-body");
+  $("sync-reload").disabled = true;
+  try {
+    const data = await api("GET", "/sync");
+    body.replaceChildren(...data.tools.map(renderSyncTool));
+  } catch (e) {
+    body.replaceChildren(el("div", "errbox", "Could not read the sync files: " + e.message));
+  } finally {
+    $("sync-reload").disabled = false;
+  }
+}
+
+$("sync-open").addEventListener("click", () => {
+  $("sync-dlg").showModal();
+  loadSync();
+});
+$("sync-reload").addEventListener("click", loadSync);
+$("sync-close").addEventListener("click", () => $("sync-dlg").close());
+
 async function start() {
   try {
     watch = (await api("GET", "/config")).watch || [];

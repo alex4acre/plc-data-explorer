@@ -19,7 +19,8 @@ from app import explorer, index
 from app.bus import BusError
 from app.core import ConfigError, Core
 from app.explorer import Explorer, WriteError, convert
-from app.fake import FakeBus, default_nodes, filler_nodes
+from app.fake import FakeBus, default_nodes, filler_nodes, make_sync_sample
+from app import projectsync
 
 
 S = "plc/app/Application/sym/"
@@ -411,6 +412,59 @@ class CoreTest(unittest.TestCase):
         self.assertFalse(self.core.reload_if_changed())
 
 
+class ProjectSyncTest(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def put(self, rel, data=b"x"):
+        p = os.path.join(self.dir, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data if isinstance(data, bytes) else json.dumps(data).encode())
+
+    def tool(self, folder):
+        return next(t for t in projectsync.status(self.dir)["tools"] if t["folder"] == folder)
+
+    def test_download_name_keeps_the_extension(self):
+        self.assertEqual(projectsync.download_name("Untitled3.project"), "Untitled3_controller.project")
+        self.assertEqual(projectsync.download_name("Untitled1.io.project"), "Untitled1_controller.io.project")
+
+    def test_finished_sync_of_both_tools(self):
+        make_sync_sample(self.dir)
+        plc, io = self.tool("plc"), self.tool("io")
+        self.assertEqual(plc["sets"][0]["project"]["name"], "Untitled3.project")
+        self.assertEqual(plc["sets"][0]["project"]["download"], "Untitled3_controller.project")
+        self.assertTrue(plc["sets"][0]["sync"]["InSyncWithRuntime"])
+        self.assertEqual(plc["running"]["project"], "Untitled3.project")
+        self.assertIsNone(plc["inProgress"])
+        self.assertEqual(io["sets"][0]["name"], "Untitled1.io")
+        self.assertEqual(io["sets"][0]["project"]["name"], "Untitled1.io.project")
+        self.assertIn("Untitled1.io-AllUsers.zip", io["sets"][0]["files"])
+
+    def test_unfinished_sync_without_project(self):
+        # the user's first backup (2026-10-14): zips only, no .project, marker left behind, no Sync.json in src
+        self.put("plc/src/Skyhook_.devices.zip")
+        self.put("plc/src/Skyhook_-AllUsers.zip")
+        self.put("plc/.__sync_in_progress", {"start": "2026-10-14T11:39:44", "computername": "JP-C-0003E"})
+        plc = self.tool("plc")
+        self.assertEqual(plc["sets"], [])
+        self.assertEqual(len(plc["files"]), 2)
+        self.assertEqual(plc["inProgress"], {"start": "2026-10-14T11:39:44", "computer": "JP-C-0003E"})
+
+    def test_missing_folders_and_broken_json(self):
+        self.assertFalse(self.tool("io")["present"])
+        self.put("plc/src/A.project")
+        self.put("plc/src/A.Sync.json", b"{not json")
+        plc = self.tool("plc")
+        self.assertIsNone(plc["sets"][0]["sync"])
+        self.assertTrue(plc["errors"])
+
+
 class WebTest(unittest.TestCase):
 
     @classmethod
@@ -419,6 +473,9 @@ class WebTest(unittest.TestCase):
         app.web.core = Core(os.path.join(cls.dir.name, "config.json"), FakeBus(), log=lambda m: None)
         app.web.core.explorer.index.refresh(wait=True)
         app.web.www_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "www")
+        app.web.solution_dir = os.path.join(cls.dir.name, "solution")
+        app.web.fake_webdav = True
+        make_sync_sample(app.web.solution_dir)
         cls.server = app.web.TcpServer(("127.0.0.1", 0), app.web.RequestHandler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
@@ -440,6 +497,16 @@ class WebTest(unittest.TestCase):
                 return r.status, json.loads(r.read() or b"null")
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"null")
+
+    def test_sync_route_and_simulated_webdav(self):
+        status, d = self.call("GET", API + "sync")
+        self.assertEqual(status, 200)
+        self.assertEqual([t["folder"] for t in d["tools"]], ["plc", "io"])
+        with self.opener.open(self.base + "/solutions/webdav/appdata/plc/src/Untitled3.project", timeout=5) as r:
+            self.assertTrue(r.read().startswith(b"simulated project"))
+        for bad in ("plc/src/nope.project", "..%2F..%2Fetc%2Fpasswd"):
+            with self.assertRaises(urllib.error.HTTPError):
+                self.opener.open(self.base + "/solutions/webdav/appdata/" + bad, timeout=5)
 
     def test_page_is_served(self):
         with self.opener.open(self.base + "/plc-data-explorer/", timeout=5) as r:

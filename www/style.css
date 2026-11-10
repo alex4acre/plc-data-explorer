@@ -195,3 +195,33 @@ header button:disabled { cursor: default; opacity: .6; }
 .wgroup .val { flex-basis: 52%; }
 .wgroup .pin { display: none; }                 /* everything in a pinned folder is watched already; keeps the rows short */
 .wgroup .val { flex-basis: 48%; }
+
+/* project sync window */
+button.withicon { display: inline-flex; align-items: center; gap: 6px; }
+button.withicon svg { flex: none; }
+#sync-dlg {
+  width: min(860px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 14px 18px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--card); color: var(--text);
+}
+#sync-dlg::backdrop { background: rgba(0,0,0,.3); }
+.dlg-head { display: flex; align-items: center; gap: 10px; }
+.dlg-head h2 { flex: 1; margin: 0; }
+.sync-tool { margin-top: 14px; }
+.sync-tool h3 { font-size: 14px; margin: 0 0 6px; }
+table.settings { width: 100%; border-collapse: collapse; }
+table.settings th, table.settings td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.settings th { color: var(--muted); font-weight: 600; font-size: 12px; }
+table.settings td:first-child { width: 28%; }
+table.settings td.v { overflow-wrap: anywhere; }
+table.settings button { white-space: nowrap; }
+table.settings td.note { width: 34%; color: var(--muted); font-size: 12px; }
+.yes { color: var(--ok); font-weight: 600; }
+.no { color: var(--warn); font-weight: 600; }
+.warnbox { margin: 6px 0; padding: 6px 10px; border-radius: 4px; background: #fff3e0; color: var(--warn); }
+.errbox { margin: 6px 0; padding: 6px 10px; border-radius: 4px; background: #fde8eb; color: var(--bad); }
+.sync-files { margin-top: 6px; }
+.sync-files summary { cursor: pointer; color: var(--muted); }
+.sync-files li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.sync-files li span { flex: 1; min-width: 0; word-break: break-all; font-family: var(--mono); font-size: 12px; }
+.dlmsg { display: block; font-size: 12px; }
+.sync-files li .dlmsg { display: inline; margin-left: 6px; }

@@ -227,3 +227,26 @@ class FakeBus:
 
     def remove(self, address: str):
         raise BusError(f"remove {address}: DL_UNSUPPORTED", "DL_UNSUPPORTED")
+
+
+def make_sync_sample(solution_dir):
+    """A PLC Engineering and an I/O Engineering sync set like the ones in the user's backup (2026-11-10), so the
+    Project sync window has something to show. Existing files are kept."""
+    import json
+    import os
+    def put(rel, data):
+        p = os.path.join(solution_dir, rel)
+        if os.path.exists(p):
+            return
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data if isinstance(data, bytes) else json.dumps(data, indent=2).encode())
+    for folder, stem, pc in (("plc", "Untitled3", "plc\\Untitled3.project"), ("io", "Untitled1.io", "IO\\Untitled1.io.project")):
+        sync = {"IsSynced": True, "SyncMode": 11, "InSyncWithRuntime": True, "MachineName": "SIM-PC",
+                "UserName": "SIMUSER", "ProjectCompleteFilename": "C:\\Users\\simuser\\" + pc,
+                "ProductProfileName": "ctrlX PLC 4.6.2", "ProductVersionText": "4.6.2"}
+        put(f"{folder}/src/{stem}.project", b"simulated project file " + stem.encode())
+        put(f"{folder}/src/{stem}.Sync.json", sync)
+        put(f"{folder}/src/{stem}.devices.zip", b"PK")
+        put(f"{folder}/src/{stem}-AllUsers.zip", b"PK")
+        put(f"{folder}/run/LastLoaded.Sync.json", sync)
